@@ -1,0 +1,115 @@
+# XcodeGen spec: `xcodegen generate` (in this folder) writes LPTools.xcodeproj. See README.md.
+# Your team ID and bundle ID prefix go in Config/Local.xcconfig (not committed), copied from Local.xcconfig.example.
+name: LPTools
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_PREVIEWS: YES
+packages:
+  LPToolsKit:
+    path: Packages/LPToolsKit
+targets:
+  LPTools:
+    type: application
+    platform: iOS
+    sources:
+      - path: LPTools
+    dependencies:
+      - package: LPToolsKit
+      - target: LPToolsWidgets   # embedded in the app
+    entitlements:
+      path: LPTools/LPTools.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - $(LP_APP_GROUP)
+    info:
+      path: LPTools/Info.plist
+      properties:
+        CFBundleDisplayName: LP Tools
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LPAppGroup: $(LP_APP_GROUP)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # lptools://dashboard and lptools://position/<id> (used by the widgets)
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes: [lptools]
+        # The app talks to LP Tools on your own PC over plain http (home Wi-Fi or Tailscale); the token protects it.
+        NSLocalNetworkUsageDescription: LP Tools reads your positions from the LP Tools app on your computer.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LP_BUNDLE_ID_PREFIX).lptools
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+  # Home screen (small, medium, large) and Lock Screen widgets. They share the App Group with the app: the cached
+  # summary, the address and the token (Keychain), so they show something straight away and can refresh on their own.
+  LPToolsWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LPToolsWidgets
+    dependencies:
+      - package: LPToolsKit
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    entitlements:
+      path: LPToolsWidgets/LPToolsWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - $(LP_APP_GROUP)
+    info:
+      path: LPToolsWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: LP Tools
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LPAppGroup: $(LP_APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LP_BUNDLE_ID_PREFIX).lptools.widgets
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+  LPToolsKitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/LPToolsKitTests
+    dependencies:
+      - package: LPToolsKit
+      - target: LPTools
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LP_BUNDLE_ID_PREFIX).lptools.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  LPTools:
+    build:
+      targets:
+        LPTools: all
+        LPToolsWidgets: all
+    test:
+      targets:
+        - LPToolsKitTests

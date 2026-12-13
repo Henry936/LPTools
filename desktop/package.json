@@ -1,0 +1,10 @@
+{
+  "name": "lp-tools",
+  "productName": "LP Tools",
+  "version": "1.2.1",
+  "description": "LP Tools dashboard as a desktop app: starts at login, runs in the tray",
+  "main": "main.js",
+  "author": "LP Tools",
+  "license": "UNLICENSED",
+  "private": true
+}

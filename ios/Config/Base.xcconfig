@@ -1,0 +1,10 @@
+// Shared build settings. Your own values (team, bundle ID prefix) come from Local.xcconfig, which isn't committed.
+// Copy Local.xcconfig.example to Local.xcconfig and fill it in before generating the project.
+
+LP_BUNDLE_ID_PREFIX = com.example
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"
+
+// App Group shared by the app and the widgets (cached summary, settings, and the token in the shared Keychain)
+LP_APP_GROUP = group.$(LP_BUNDLE_ID_PREFIX).lptools

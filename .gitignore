@@ -1,0 +1,12 @@
+# Your data: daily backups (wallets, settings, history) and old app builds. Never uploaded.
+Backups/
+# Other people's wallets (Smart Wallets list): kept out of the public repository
+smart-wallets-from-debank.json
+# Anything exported from the dashboard (wallets, settings, alert bot details)
+lptool-*.json
+*.asar
+*.asar.*
+# Editor / OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
