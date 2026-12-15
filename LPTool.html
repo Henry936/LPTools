@@ -4817,7 +4817,11 @@ async function trDiscoverV4(wallet, notes) {
     // How many v4 NFTs the wallet holds here. None, or all of them already known: no need to read transfer logs.
     let held = null;
     try { const b = (await rpcBatch([call(V.posm, TR_SEL.balanceOf + pad(wallet))], null, chain))[0]; if (b?.result && b.result !== '0x') held = Number(U(words(b.result)[0])); } catch (e) {}
-    if (held === 0) { st.ids = []; TR.v4[sk] = st; continue; }
+    if (held === 0) { // none here: start any later look-up from now, not from v4's launch (a few blocks back, for one landing as this ran)
+      st.ids = [];
+      try { st.block = Math.max(st.block, (await latestBlock(chain)) - 50); } catch (e) {}
+      TR.v4[sk] = st; continue;
+    }
     if (held != null && st.ids.length) {
       const own = await rpcBatch(st.ids.map(id => call(V.posm, SEL.ownerOf + encId(id))), null, chain);
       if (own.filter(o => o?.result && addr(words(o.result)[0]) === wallet).length >= held) held = -1; // nothing new to find
@@ -4992,6 +4996,10 @@ async function trQuickChanges() {
     for (const w of TR.wallets) for (const src of TR_SOURCES.filter(x => x.chain === chainKey && x.nft)) {
       reqs.push(call(src.nft, TR_SEL.balanceOf + pad(w.address))); refs.push(['B', chainKey + ':' + src.nft + ':' + w.address]);
     }
+    // Uniswap v4: a new position (minted or sent in) changes the wallet's v4 NFT count, like the managers above.
+    if (V4S[chainKey]) for (const w of TR.wallets) {
+      reqs.push(call(V4S[chainKey].posm, TR_SEL.balanceOf + pad(w.address))); refs.push(['B', chainKey + ':' + V4S[chainKey].posm + ':' + w.address]);
+    }
     if (!reqs.length) continue;
     let res;
     try { res = await multiCall(reqs, chain); } catch (e) { continue; }
@@ -5010,13 +5018,9 @@ async function trQuickChanges() {
       }
     });
   }
-  for (const w of TR.wallets) { // Uniswap v4 can't list a wallet's NFTs: look for new transfers to it since the last refresh
-    const st = TR.v4[w.address]; if (!st) continue;
-    try {
-      const { logs } = await trLogsRpc(CHAINS.ethereum, V4.posm, [TRANSFER, null, '0x' + pad(w.address)], st.block + 1);
-      if (logs.some(l => !st.ids.includes(BigInt(l.topics[3]).toString()))) changed = true;
-    } catch (e) {}
-  }
+  // (Uniswap v4 used to be checked here by reading the wallet's transfer history since the last refresh. For a wallet that
+  // never held v4 that read started at v4's launch, ~5M blocks in 488-block pieces, so the minute check never finished
+  // and the list stuck on "Finding your positions… 16 of 16". The NFT counts above catch new v4 positions instead.)
   return changed;
 }
 async function trCheck(force) {
