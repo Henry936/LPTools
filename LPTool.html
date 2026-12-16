@@ -11100,7 +11100,8 @@ const RA_TOKENS = [
   { k: 'savUSD', sym: 'savUSD', g: 'usd', ch: 'avalanche', addr: '0x06d47f3fb376649c3a9dafe069b3d6e35572219e', dec: 18, out: { sym: 'avUSD', addr: RA_A.avUSD, dec: 18 }, unit: 'avUSD', px: RA_A.avUSD, nav: ra4626('0x06d47f3fb376649c3a9dafe069b3d6e35572219e', 18, 18),
     accrues: false, why: 'no yield is earned in the cooldown', wait: { type: 'chain', to: '0x06d47f3fb376649c3a9dafe069b3d6e35572219e', sig: 'cooldownDuration()' }, gas: [150000, 90000], flags: {}, tip: 'On Avalanche, where savUSD is issued and redeemed; bought with USDC there. This ends in avUSD at its market price.', docs: ['https://docs.avantprotocol.com/overview/core-tokens', 'https://docs.avantprotocol.com/security/contract-addresses'] },
   raSyrup('syrupUSDC', '0x80ac24aa929eaf5013f6436cda2a7ba190f5cc0b', 'USDC', RA_A.USDC, '0x1bc47a0dd0fdab96e9ef982fdf1f34dc6207cfe3'),
-  raSyrup('syrupUSDT', '0x356b8d89c1e1239cbbb9de4815c39a1474d5ba7d', 'USDT', RA_A.USDT, '0x86ebdf902d800f2a82038290b6dbb2a5ee29eb8c'),
+  // KyberSwap left out for syrupUSDT: its quotes came in too high and the swap then reverted on-chain (Dec 2026).
+  { ...raSyrup('syrupUSDT', '0x356b8d89c1e1239cbbb9de4815c39a1474d5ba7d', 'USDT', RA_A.USDT, '0x86ebdf902d800f2a82038290b6dbb2a5ee29eb8c'), noAgg: { raKyber: 'its quotes for syrupUSDT revert on-chain' } },
   { k: 'USD0pp-mat', sym: 'USD0++', tag: 'at maturity', g: 'usd', ch: 'ethereum', addr: '0x35d8949372d46b7a3d5a56006ae77b215fc69bc0', dec: 18, out: { sym: 'USD0', addr: '0x73a15fed60bf67631dc6cd7bc5b6e8da8190acf5', dec: 18 }, unit: 'USD0', px: '0x73a15fed60bf67631dc6cd7bc5b6e8da8190acf5',
     nav: { fixed: 1, why: '1:1 for USD0 when the bond ends' }, accrues: false, why: 'the payout is fixed', wait: { type: 'until', to: '0x35d8949372d46b7a3d5a56006ae77b215fc69bc0', sig: 'getEndTime()' }, gas: [130000, 0], flags: { depeg: 'Fell to about $0.91 in January 2025, when the early exit was cut to $0.87' }, tip: 'USD0++ is now called bUSD0.', docs: ['https://docs.usual.money/start-here/faq'] },
   { k: 'USD0pp-floor', sym: 'USD0++', tag: 'floor price', g: 'usd', ch: 'ethereum', addr: '0x35d8949372d46b7a3d5a56006ae77b215fc69bc0', dec: 18, out: { sym: 'USD0', addr: '0x73a15fed60bf67631dc6cd7bc5b6e8da8190acf5', dec: 18 }, unit: 'USD0', px: '0x73a15fed60bf67631dc6cd7bc5b6e8da8190acf5',
@@ -11239,8 +11240,12 @@ async function raQuote(ch, a, b, amt, ttl = 50e3) {
       catch (e) { const lim = /rate limited|failed to fetch/i.test(e.message); if (lim && k < 1 && f !== raLifi) { RA_NEXT[f.name] = Date.now() + 2500; continue; } return { by: name[f.name], err: e?.name === 'AbortError' ? 'timed out' : lim ? 'rate limited' : e.message }; }
     }
   };
-  const all = await Promise.all([settle(raKyber), settle(raPara)]);
-  if (all.some(x => x.err)) all.push(await settle(raLifi));
+  // A token can leave a service out (noAgg: why), e.g. one whose quotes for it don't hold on-chain; LI.FI then stands in.
+  const why = f => a.noAgg?.[f.name] || b.noAgg?.[f.name];
+  const use = [raKyber, raPara].filter(f => !why(f)), off = [raKyber, raPara, raLifi].filter(why).map(f => ({ by: name[f.name], err: 'not used: ' + why(f), off: true }));
+  const all = await Promise.all(use.map(settle));
+  if (all.some(x => x.err) || use.length < 2) { if (!why(raLifi)) all.push(await settle(raLifi)); }
+  all.push(...off);
   const ok = all.filter(x => !x.err).sort((x, y) => y.out - x.out);
   if (!ok.length) throw new Error('no swap quote: ' + all.map(x => `${x.by} ${x.err}`).join('; '));
   const v = { ...ok[0], all, t: Date.now() };
