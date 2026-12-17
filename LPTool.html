@@ -1022,6 +1022,14 @@ const CHAINS = {
     rpc: 'https://rpc.plasma.to', logsRpc: 'https://rpc.plasma.to', archiveRpc: 'https://rpc.plasma.to',
     blockscout: 'https://api.routescan.io/v2/network/mainnet/evm/9745/etherscan', noTokenlist: true, windowRpc: null,
   },
+  // OKX's X Layer (chain ID 196, gas in OKB), added for Uniswap v3/v4 and Aave. Its RPCs read old blocks but cap eth_getLogs at
+  // 100 blocks, and no free explorer API covers it (Etherscan, Routescan and Blockscout don't), so like Arc, positions are found
+  // from the position managers: v3 by listing the wallet's NFTs, v4 only once a token ID is known (no log history to find it from).
+  xlayer: {
+    key: 'xlayer', name: 'X Layer', explorer: 'https://web3.okx.com/explorer/x-layer', llama: 'xlayer', dexscreener: 'xlayer',
+    rpc: 'https://rpc.xlayer.tech', logsRpc: '', archiveRpc: 'https://rpc.xlayer.tech', blockscout: '', windowRpc: null,
+    batch: 10, // OKX's RPCs refuse a request with more than 10 calls (thirdweb's backup takes 25)
+  },
 };
 // Chains used only by the loops & lending tracker (not the LP scanner).
 const LEND_CHAINS = {
@@ -1063,6 +1071,7 @@ const V4S = {
   monad: { poolManager: '0x188d586ddcf52439676ca21a244753fa19f9ea8e', posm: '0x5b7ec4a94ff9bedb700fb82ab09d5846972f4016', stateView: '0x77395f3b2e73ae90843717371294fa97cc419d64', startBlock: 0 },
   arc: { poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951', posm: '0x6049c9a0e26405c0985f9e3685c87d0ae917f82b', stateView: '0xf3334192d15450cdd385c8b70e03f9a6bd9e673b', startBlock: 1948056 },
   robinhood: { poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951', posm: '0x58daec3116aae6d93017baaea7749052e8a04fa7', stateView: '0xf3334192d15450cdd385c8b70e03f9a6bd9e673b', startBlock: 0 },
+  xlayer: { poolManager: '0x360e68faccca8ca495c1b759fd9eee466db9fb32', posm: '0xcf1eafc6928dc385a342e7c6491d371d2871458b', stateView: '0x76fd297e2d437cd7f76d50f01afe6160f86e9990', startBlock: 48948204 },
 };
 for (const v of Object.values(V4S)) { v.INIT = V4.INIT; v.MODIFY = V4.MODIFY; }
 const v4Of = ck => V4S[ck] || V4;
@@ -1083,6 +1092,7 @@ const UNI3 = {
   ink: ['0x640887a9ba3a9c53ed27d0f7e8246a4f933f3424', '0xc0836e5b058bbe22ae2266e1ac488a1a0fd8dce8'],
   arc: ['0xf0db7b58379503491d857db50ac9ece64c653918', '0x39654a85a4c05127f5fd6ed22caec077a0fb1377'],
   robinhood: ['0x1f7d7550b1b028f7571e69a784071f0205fd2efa', '0x73991a25c818bf1f1128deaab1492d45638de0d3'],
+  xlayer: ['0x4b2ab38dbf28d31d467aa8993f6c2585981d6804', '0x315e413a11ab0df498ef83873012430ca36638ae'],
 };
 const PCS3 = { factory: '0x0bfbcf9fa4f9c56b0f40a671ad40e0805a091865', npm: '0x46a15b0b27311cedf172ab29e4f4766fbe7f4364',
   chains: ['ethereum', 'bsc', 'base', 'arbitrum', 'linea', 'monad', 'robinhood'],
@@ -1110,7 +1120,7 @@ const NFT_MANAGERS = {
   optimism: ['0x416b433906b1b72fa758e166e239c43d68dc6f29', '0xf7f8ccce99ca2896ec75d3a399d152db96808399'],
   ink: ['0xefd0f78f93f578036ae34d52a813a4be7d8d2d52', '0x991d5546c4b442b4c5fdc4c8b8b8d131deb24702'],
   arbitrum: [], polygon: [], hyperevm: [], robinhood: [], // Ramses' position manager is looked up from its voter (see RAMSES)
-  arc: [], monad: [], bsc: [], avalanche: [], unichain: [], linea: [], sonic: [], plasma: [],
+  arc: [], monad: [], bsc: [], avalanche: [], unichain: [], linea: [], sonic: [], plasma: [], xlayer: [],
 };
 for (const [ck, [, npm]] of Object.entries(UNI3)) if (!NFT_MANAGERS[ck].includes(npm)) NFT_MANAGERS[ck].push(npm);
 for (const ck of PCS3.chains) NFT_MANAGERS[ck].push(PCS3.npm);
@@ -1139,7 +1149,7 @@ const FACTORIES = {
   polygon: { '0x2bef16a0081565e72100d73cbe19b1bd2d802380': { name: 'Ramses', ramses: true } },
   hyperevm: { '0x07e60782535752be279929e2dffdd136db2e6b45': { name: 'Ramses', ramses: true } },
   robinhood: { '0xe0c4ceb92d08ca985bb70fe0a22feb121a9854a8': { name: 'Ramses', ramses: true }, '0xece6ecd61177336ea6fb9b17937ac439d85ee20b': { name: 'GIGA DEX' } },
-  arc: {}, monad: {}, bsc: {}, avalanche: {}, unichain: {}, linea: {}, sonic: {}, plasma: {},
+  arc: {}, monad: {}, bsc: {}, avalanche: {}, unichain: {}, linea: {}, sonic: {}, plasma: {}, xlayer: {},
 };
 // Uniswap v3 and PancakeSwap v3 on every chain (see UNI3 / PCS3, defined above)
 for (const [ck, [f]] of Object.entries(UNI3)) FACTORIES[ck][f] = { name: 'Uniswap v3', app: 'uniswap' };
@@ -1439,6 +1449,7 @@ const RPC_BACKUP = {
   hyperevm: ['https://rpc.hyperlend.finance', 'https://hyperliquid-json-rpc.stakely.io', 'https://rpc.purroofgroup.com'],
   monad: ['https://rpc2.monad.xyz', 'https://rpc3.monad.xyz'],
   katana: ['https://747474.rpc.thirdweb.com'],
+  xlayer: ['https://xlayerrpc.okx.com', 'https://196.rpc.thirdweb.com'],
 };
 const RPC_DOWN = {}; // url -> time it can be used again
 const RPC_REFUSED = {}; // chain -> how many reads ended with lookups still refused (so callers can tell a partial read)
@@ -1458,7 +1469,7 @@ function rpcSwitch(chain, url) {
 async function rpcBatch(reqs, label, chain = CHAIN, retrying = false, opt = {}) {
   let rpc = opt.url || rpcFor(chain);
   const out = new Array(reqs.length);
-  const CH = opt.batch || 40;
+  const CH = Math.min(opt.batch || 40, chain?.batch || 40); // some chains' RPCs take fewer calls a request (X Layer: 10)
   let done = 0, longReset = false;
   const runChunk = async i => {
     const chunk = reqs.slice(i, i + CH).map((r, j) => ({ jsonrpc: '2.0', id: i + j, method: r.method, params: r.params }));
@@ -1992,7 +2003,7 @@ const feeOwed = (inside, last, L) => (((inside - last) % MOD + MOD) % MOD) * L /
 // Only blocks a safe distance behind the chain head are saved (they can't be reorganised away);
 // the newest blocks are read again on every scan.
 const CACHE_V = 2; // 2: backlog entries carry their price ranges
-const SAFE_DEPTH = { ethereum: 64, base: 600, optimism: 600, ink: 1200, arbitrum: 4800, polygon: 600, hyperevm: 1200, robinhood: 4800, arc: 2400, monad: 3000, bsc: 2700, avalanche: 800, unichain: 1200, linea: 600, sonic: 4000, plasma: 1200 }; // ~13 min on Ethereum, ~20 min on the L2s
+const SAFE_DEPTH = { ethereum: 64, base: 600, optimism: 600, ink: 1200, arbitrum: 4800, polygon: 600, hyperevm: 1200, robinhood: 4800, arc: 2400, monad: 3000, bsc: 2700, avalanche: 800, unichain: 1200, linea: 600, sonic: 4000, plasma: 1200, xlayer: 1200 }; // ~13 min on Ethereum, ~20 min on the L2s
 const IDB = {
   db: null,
   open() {
@@ -2140,7 +2151,7 @@ async function readV4(pool, positions) {
 // ---------- v3-style pools: Uniswap v3, Aerodrome Slipstream, Supernova (Algebra Integral) ----------
 // each network's chain ID: an RPC that answers with another ID is pointed at the wrong network (e.g. a Base URL in the BNB box)
 const CHAIN_IDS = { ethereum: 1, base: 8453, optimism: 10, ink: 57073, arbitrum: 42161, polygon: 137, hyperevm: 999, robinhood: 4663, arc: 5042,
-  monad: 143, bsc: 56, avalanche: 43114, unichain: 130, linea: 59144, sonic: 146, plasma: 9745, katana: 747474, fraxtal: 252 };
+  monad: 143, bsc: 56, avalanche: 43114, unichain: 130, linea: 59144, sonic: 146, plasma: 9745, xlayer: 196, katana: 747474, fraxtal: 252 };
 const RPC_CID = {}, RPC_WRONG = {}; // url -> chain ID it reported; chain key -> { url, got }
 async function rpcChainOk(ch, url) {
   const want = CHAIN_IDS[ch.key]; if (!want) return true;
@@ -3015,7 +3026,7 @@ function renderChart(D) {
 const SEL_FEES = {};
 // Seconds per block: only the fallback now (measured Nov 2026). Chains change their block times (Base went from 2s to 0.2s,
 // which made every Base window here 10× too short), so blockSecs() measures it from block timestamps instead.
-const BLOCK_SECS = { ethereum: 12, base: 0.2, optimism: 2, ink: 1, arbitrum: 0.28, polygon: 1.5, hyperevm: 1, robinhood: 0.104, arc: 0.5, monad: 0.4, bsc: 0.45, avalanche: 1.5, unichain: 1, linea: 2, sonic: 2, plasma: 1 };
+const BLOCK_SECS = { ethereum: 12, base: 0.2, optimism: 2, ink: 1, arbitrum: 0.28, polygon: 1.5, hyperevm: 1, robinhood: 0.104, arc: 0.5, monad: 0.4, bsc: 0.45, avalanche: 1.5, unichain: 1, linea: 2, sonic: 2, plasma: 1, xlayer: 1 };
 let BT_LIVE = null; // chain -> { s: seconds per block, t: when measured }; read from storage when first needed
 async function blockSecs(chain) {
   if (!BT_LIVE) { try { BT_LIVE = JSON.parse(store.get('bt.live', '') || '{}') || {}; } catch (e) { BT_LIVE = {}; } }
@@ -4001,7 +4012,7 @@ const CMP = {
 };
 const CMP_STEP = 300; // history read every 5 minutes
 const CMP_GAS = { base: 1150000, staked: 750000 }; // decrease + collect + burn + approvals + aggregator swap + mint; staking adds unstake + claim + approve + stake
-const CMP_NATIVE = { bsc: 'binancecoin', polygon: 'polygon-ecosystem-token', avalanche: 'avalanche-2', monad: 'monad', hyperevm: 'hyperliquid', sonic: 'sonic-3', plasma: 'plasma' };
+const CMP_NATIVE = { bsc: 'binancecoin', polygon: 'polygon-ecosystem-token', avalanche: 'avalanche-2', monad: 'monad', hyperevm: 'hyperliquid', sonic: 'sonic-3', plasma: 'plasma', xlayer: 'okb' };
 const CMP_RG = '57806ada'; // rewardGrowthGlobalX128() on Aero Slipstream pools
 // Free nodes that answer old-block reads in batches (Tenderly's public gateway now rate limits these hard); tried in order
 const CMP_HIST = {
@@ -4016,7 +4027,8 @@ const CMP_HIST = {
   linea: ['https://rpc.linea.build'], avalanche: ['https://api.avax.network/ext/bc/C/rpc'], // BNB: no free node found that serves old blocks (publicnode wants a token)
 };
 // Nodes that take smaller batches, or need a slower pace, than the defaults below
-const CMP_NODE = { 'https://polygon.drpc.org': { size: 10, pace: 16 }, 'https://137.rpc.thirdweb.com': { size: 20, pace: 5 }, 'https://mainnet.optimism.io': { size: 10, pace: 20 } };
+const CMP_NODE = { 'https://polygon.drpc.org': { size: 10, pace: 16 }, 'https://137.rpc.thirdweb.com': { size: 20, pace: 5 }, 'https://mainnet.optimism.io': { size: 10, pace: 20 },
+  'https://rpc.xlayer.tech': { size: 10, pace: 20 }, 'https://xlayerrpc.okx.com': { size: 10, pace: 20 } }; // OKX's RPCs take 10 calls a request
 // Old-block reads: each node in turn, re-asking the next one only for what the previous didn't answer.
 // Free history nodes cut you off if you burst, but happily serve a steady stream: read at a fixed pace per node
 // (reads per second; measured: Ink's public node ~12/s, the Ethereum ones ~40/s each), sharing the work across nodes.
@@ -5388,7 +5400,7 @@ function aeroRateFor(p, d) {
 // Average daily volume over the last 7 days from GeckoTerminal's daily candles (6 full days + today so far, per day
 // actually elapsed), kept 30 minutes. One day's volume swings a lot in quiet pools (e.g. $47k one day, $232k the next),
 // so expected fee APRs use this, and 24h volume only when GeckoTerminal doesn't have the pool.
-const GT_NET = { ethereum: 'eth', base: 'base', optimism: 'optimism', arbitrum: 'arbitrum', polygon: 'polygon_pos', bsc: 'bsc', avalanche: 'avax', linea: 'linea', sonic: 'sonic', unichain: 'unichain', ink: 'ink', hyperevm: 'hyperevm', monad: 'monad', plasma: 'plasma', robinhood: 'robinhood' };
+const GT_NET = { ethereum: 'eth', base: 'base', optimism: 'optimism', arbitrum: 'arbitrum', polygon: 'polygon_pos', bsc: 'bsc', avalanche: 'avax', linea: 'linea', sonic: 'sonic', unichain: 'unichain', ink: 'ink', hyperevm: 'hyperevm', monad: 'monad', plasma: 'plasma', robinhood: 'robinhood', xlayer: 'x-layer' };
 const GT_VOL = loadJSON('gt.vol', {}), GT_RUN = {}; // saved, so a restart or a rate limit doesn't swap the 7-day average for one day's volume
 const poolVol = p => p?.vol7 ?? p?.vol24 ?? null;
 const volLbl = p => p?.vol7 != null ? `$${fmt(p.vol7, 0)}/day (7-day average volume)` : `$${fmt(p?.vol24, 0)} 24h volume`;
@@ -5655,7 +5667,7 @@ function wtItems(allWallets) {
   for (const p of ID.positions) if (ok(p)) out.push({ chain: p.chain, proto: 'Wallet', wallet: p.wallet, v: p.value || 0 });
   return out;
 }
-const CHAIN_DOT = { ethereum: '#627eea', base: '#0052ff', optimism: '#ff0420', ink: '#7132f5', monad: '#836ef9', hyperevm: '#50e3c2', arbitrum: '#28a0f0', polygon: '#8247e5', robinhood: '#ccff00', arc: '#2775ca', fraxtal: '#9a9a9a', bsc: '#f0b90b', avalanche: '#e84142', unichain: '#f50db4', linea: '#61dfff', sonic: '#1969ff', plasma: '#00c08b', katana: '#f6ff0d', hyperliquid: '#97fce4', lighter: '#d4d4d8' };
+const CHAIN_DOT = { ethereum: '#627eea', base: '#0052ff', optimism: '#ff0420', ink: '#7132f5', monad: '#836ef9', hyperevm: '#50e3c2', arbitrum: '#28a0f0', polygon: '#8247e5', robinhood: '#ccff00', arc: '#2775ca', fraxtal: '#9a9a9a', bsc: '#f0b90b', avalanche: '#e84142', unichain: '#f50db4', linea: '#61dfff', sonic: '#1969ff', plasma: '#00c08b', katana: '#f6ff0d', hyperliquid: '#97fce4', lighter: '#d4d4d8', xlayer: '#c8c8c8' };
 function wtChainsRender() {
   const el = $('#wtChains'); if (!el) return;
   const items = wtItems(), all = items.reduce((s, x) => s + x.v, 0);
@@ -5691,11 +5703,11 @@ const wtHideEmpty = (tableId, n) => { const d = $('#' + tableId)?.closest('detai
 
 // ---------- where each position lives in its protocol's app (opened in a new tab) ----------
 const APP_SLUG = {
-  pendle: { ethereum: 'ethereum', base: 'base', optimism: 'optimism', arbitrum: 'arbitrum', bsc: 'bnbchain', sonic: 'sonic', hyperevm: 'hyperevm', plasma: 'plasma', monad: 'monad', robinhood: 'robinhood' },
+  pendle: { ethereum: 'ethereum', base: 'base', optimism: 'optimism', arbitrum: 'arbitrum', bsc: 'bnbchain', sonic: 'sonic', hyperevm: 'hyperevm', plasma: 'plasma', monad: 'monad', robinhood: 'robinhood', xlayer: 'xlayer' },
   pcs: { bsc: 'bsc', ethereum: 'eth', base: 'base', arbitrum: 'arb', linea: 'linea', monad: 'monad', robinhood: 'robinhood' },
   aave: { 'Aave Core': 'proto_mainnet_v3', 'Aave Prime': 'proto_lido_v3', 'Aave EtherFi': 'proto_etherfi_v3', 'Aave Horizon': 'proto_horizon_v3', 'Aave Base': 'proto_base_v3',
     'Aave Arbitrum': 'proto_arbitrum_v3', 'Aave Optimism': 'proto_optimism_v3', 'Aave Polygon': 'proto_polygon_v3', 'Aave Avalanche': 'proto_avalanche_v3', 'Aave BNB': 'proto_bnb_v3',
-    'Aave Linea': 'proto_linea_v3', 'Aave Sonic': 'proto_sonic_v3', 'Aave Plasma': 'proto_plasma_v3', 'Aave Monad': 'proto_monad_v3' },
+    'Aave Linea': 'proto_linea_v3', 'Aave Sonic': 'proto_sonic_v3', 'Aave Plasma': 'proto_plasma_v3', 'Aave Monad': 'proto_monad_v3', 'Aave X Layer': 'proto_xlayer_v3' },
 };
 const MORPHO_APP_CHAIN = { robinhood: 'robinhood-chain' };
 function posLink(p, kind) {
@@ -6149,6 +6161,8 @@ const LP_AAVE = [
   { name: 'Aave Linea', chain: 'linea', pool: '0xc47b8c00b0f69a36fa203ffeac0334874574a8ac', dp: '0x47cd4b507b81cb831669c71c7077f4daf6762ff4', oracle: '0xcfdada7dcd2e785cf706badbc2b8af5084d595e9' },
   { name: 'Aave Sonic', chain: 'sonic', pool: '0x5362dbb1e601abf3a4c14c22ffeda64042e5eaa3', dp: '0xc0a344397cfa89df1e1d3e4fb330834d789cf2cd', oracle: '0xd63f7658c66b2934bd234d79d06aef5290734b30' },
   { name: 'Aave Plasma', chain: 'plasma', pool: '0x925a2a7214ed92428b5b1b090f80b25700095e12', dp: '0xf2d6e38b407e31e7e7e4a16e6769728b76c7419f', oracle: '0x33e0b3fc976dc9c516926ba48cfc0a9e10a2aaa5' },
+  // bgd-labs/aave-address-book AaveV3XLayer.sol (pool's ADDRESSES_PROVIDER checked on-chain)
+  { name: 'Aave X Layer', chain: 'xlayer', pool: '0xe3f3caefdd7180f884c01e57f65df979af84f116', dp: '0x6c505c31714f14e8af2a03633eb2cdfb4959138f', oracle: '0x91fc11136d5615575a0fc5981ab5c0c54418e2c6' },
   { name: 'Tydro (Aave)', chain: 'ink', pool: '0x2816cf15f6d2a220e789aa011d5ee4eb6c47feba', dp: '0x96086c25d13943c80ff9a19791a40df6afc08328', oracle: '0x4758213271bfdc72224a7a8742dc865fc97756e1' },
 ];
 // Morpho Blue per chain (morpho-org/sdks morpho-ts addresses.ts), with its deployment block.
@@ -8048,7 +8062,7 @@ const pdSave = () => { store.set('pd.markets', JSON.stringify(PD.markets)); stor
 PD.yts = []; PD.pts = []; PD.ytOf = loadJSON('pd.ytOf', {}); // chain:market -> { sy, pt, yt }
 // Pendle's API: active markets per chain (adds chains without a factory list here, and markets newer than the saved list)
 // and USD prices for PT, YT and SY tokens, which is how Pendle's own app values them.
-const PD_CHAIN_ID = { ethereum: 1, base: 8453, optimism: 10, arbitrum: 42161, hyperevm: 999, robinhood: 4663, monad: 143, bsc: 56, sonic: 146, plasma: 9745 };
+const PD_CHAIN_ID = { ethereum: 1, base: 8453, optimism: 10, arbitrum: 42161, hyperevm: 999, robinhood: 4663, monad: 143, bsc: 56, sonic: 146, plasma: 9745, xlayer: 196 };
 const PD_API = {};
 async function pdApiMarkets(chain) {
   const id = PD_CHAIN_ID[chain.key]; if (!id) return [];
@@ -8737,7 +8751,7 @@ const ID_NATIVE = { ethereum: ['ETH', 'coingecko:ethereum'], base: ['ETH', 'coin
   arbitrum: ['ETH', 'coingecko:ethereum'], robinhood: ['ETH', 'coingecko:ethereum'], polygon: ['POL', 'coingecko:polygon-ecosystem-token'],
   hyperevm: ['HYPE', 'coingecko:hyperliquid'], arc: ['USDC', 'coingecko:usd-coin'], monad: ['MON', 'coingecko:monad'], fraxtal: ['FRAX', 'coingecko:frax-share'],
   bsc: ['BNB', 'coingecko:binancecoin'], avalanche: ['AVAX', 'coingecko:avalanche-2'], unichain: ['ETH', 'coingecko:ethereum'], linea: ['ETH', 'coingecko:ethereum'],
-  sonic: ['S', 'coingecko:sonic-3'], plasma: ['XPL', 'coingecko:plasma'], katana: ['ETH', 'coingecko:ethereum'] };
+  sonic: ['S', 'coingecko:sonic-3'], plasma: ['XPL', 'coingecko:plasma'], xlayer: ['OKB', 'coingecko:okb'], katana: ['ETH', 'coingecko:ethereum'] };
 const idChains = () => [...Object.values(CHAINS), ...Object.values(LEND_CHAINS)];
 // Aave-style aTokens on a chain, from each data provider's getAllATokens() (addresses picked out of the returned words)
 async function idATokens(ch) {
@@ -8838,7 +8852,7 @@ async function idDiscover(ch, w) {
 // can't list a wallet's transfers across all tokens, so coins that aren't on the list are only found once seen in a position.
 // CoinGecko token lists, for chains whose explorer can't list a wallet's tokens for free
 const ID_LISTS = Object.fromEntries(Object.entries({ base: 'base', bsc: 'binance-smart-chain', avalanche: 'avalanche', linea: 'linea', sonic: 'sonic',
-  plasma: 'plasma', hyperevm: 'hyperevm', monad: 'monad', arc: 'arc', fraxtal: 'fraxtal', katana: 'katana',
+  plasma: 'plasma', xlayer: 'x-layer', hyperevm: 'hyperevm', monad: 'monad', arc: 'arc', fraxtal: 'fraxtal', katana: 'katana',
   ethereum: 'ethereum', optimism: 'optimistic-ethereum', arbitrum: 'arbitrum-one', polygon: 'polygon-pos', ink: 'ink', unichain: 'unichain', robinhood: 'robinhood' }).map(([k, v]) => [k, `https://tokens.coingecko.com/${v}/all.json`]));
 ID.lists = {};
 async function idListTokens(ch) {
@@ -9173,7 +9187,7 @@ async function gasGwei(ch) {
 const CP = { gas: {}, t: 0, busy: false };
 // claim + approvals + aggregator swap(s) + add liquidity, and for staked LPs unstake + restake
 const CP_UNITS = { lp: 1300000, pendle: 1000000, curve: 1000000 };
-const CP_L1 = { base: 0.03, optimism: 0.03, ink: 0.03, arbitrum: 0.03, robinhood: 0.03, arc: 0, polygon: 0, hyperevm: 0, monad: 0, ethereum: 0, unichain: 0.01, linea: 0.01, bsc: 0, avalanche: 0, sonic: 0, plasma: 0 };
+const CP_L1 = { base: 0.03, optimism: 0.03, ink: 0.03, arbitrum: 0.03, robinhood: 0.03, arc: 0, polygon: 0, hyperevm: 0, monad: 0, ethereum: 0, unichain: 0.01, linea: 0.01, bsc: 0, avalanche: 0, sonic: 0, plasma: 0, xlayer: 0 };
 async function cpGas(force) {
   if (CP.busy || (!force && Date.now() - CP.t < 5 * 60e3)) return;
   CP.busy = true;
