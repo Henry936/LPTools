@@ -801,6 +801,7 @@ table.ra-calc{font-size:12.5px;max-width:980px} table.ra-calc td{padding:5px 10p
     <h2 class="wt-head">LP positions</h2>
     <div class="trackbar">
       <span id="trackStatus" class="muted"></span>
+      <span id="v4Hunt" class="muted small" style="order:9;flex-basis:100%" hidden></span>
       <span id="mwWaitNote" class="muted" hidden>· waiting for My Wallets to finish refreshing…</span>
       <span class="toolbar"><button type="button" id="checkNow">Check now</button><button type="button" id="rescan">Refresh</button></span>
     </div>
@@ -964,9 +965,9 @@ const CHAINS = {
   // (Ramses pools are scanned through their position manager instead, which needs no logs).
   arbitrum: {
     key: 'arbitrum', name: 'Arbitrum', explorer: 'https://arbiscan.io', llama: 'arbitrum', dexscreener: 'arbitrum',
-    // Tenderly's Arbitrum gateway answers wide eth_getLogs (Arbitrum's own RPC is the backup, 10M blocks a query), so scans
-    // don't depend on Blockscout's small anonymous quota
-    rpc: 'https://arbitrum-one-rpc.publicnode.com', logsRpc: 'https://gateway.tenderly.co/public/arbitrum', logsSpan: 5000000, archiveRpc: 'https://arb1.arbitrum.io/rpc',
+    // Arbitrum's own RPC answers eth_getLogs over 10M blocks a query (Tenderly's gateway is down to 68,000 without a key), so
+    // scans don't depend on Blockscout's small anonymous quota
+    rpc: 'https://arbitrum-one-rpc.publicnode.com', logsRpc: 'https://arb1.arbitrum.io/rpc', logsSpan: 5000000, archiveRpc: 'https://arb1.arbitrum.io/rpc',
     blockscout: 'https://arbitrum.blockscout.com', windowRpc: null,
   },
   polygon: {
@@ -981,7 +982,8 @@ const CHAINS = {
   robinhood: {
     key: 'robinhood', name: 'Robinhood', explorer: 'https://robinscan.io', llama: 'robinhood', dexscreener: 'robinhood',
     // Robinhood Chain's own RPC answers eth_getLogs over 10M blocks a query (publicnode refuses logs), so scans don't depend on Blockscout
-    rpc: 'https://robinhood-rpc.publicnode.com', logsRpc: 'https://rpc.mainnet.chain.robinhood.com', logsSpan: 5000000, archiveRpc: 'https://robinhood-rpc.publicnode.com', blockscout: 'https://robinhoodchain.blockscout.com', windowRpc: null, // Robinhood Chain's Blockscout explorer (event logs and token lists)
+    rpc: 'https://robinhood-rpc.publicnode.com', logsRpc: 'https://rpc.mainnet.chain.robinhood.com', logsSpan: 5000000, logsOne: true, // (100,000 when a query lists several wallets, so one at a time)
+    archiveRpc: 'https://robinhood-rpc.publicnode.com', blockscout: 'https://robinhoodchain.blockscout.com', windowRpc: null, // Robinhood Chain's Blockscout explorer (event logs and token lists)
   },
   // Circle's Arc (chain ID 5042, docs.arc.io), added for Aero. No explorer log API here, so Aero pools are read from the position manager.
   arc: {
@@ -1670,7 +1672,21 @@ async function getLogsRecent({ address, topic0, topic1, topic2, topic3, fromBloc
   return finishLogs(out.filter(l => parseInt(l.blockNumber, 16) >= reached));
 }
 
-const LOGS_SPAN = {}; // logs RPC url -> widest block range it has accepted after refusing a wider one
+// logs RPC url -> widest block range it has accepted after refusing a wider one (Tenderly's Ethereum limit is known)
+const LOGS_SPAN = { 'https://gateway.tenderly.co/public/mainnet': 1500 };
+// A log node a few blocks behind the node the latest block came from refuses the newest blocks: that isn't a range limit.
+const pastHead = e => /beyond|ahead of|current head|latest block|future block/i.test(e?.message || '');
+// The newest block a chain's logs RPC has itself.
+async function logsHead(chain) {
+  const latest = await latestBlock(chain), url = settings(chain).logsRpc;
+  if (!url || url === rpcFor(chain)) return latest;
+  try { return Math.min(latest, parseInt(await rpcOne(url, 'eth_blockNumber', []), 16) || latest); } catch (e) { return latest - 20; }
+}
+// The block range a node says it allows, from its error (Tenderly puts it in `data`: "maximum 1500 blocks … Try [0x18f7a08, 0x18f7fe4]")
+const saidSpan = (e, width) => {
+  const n = ([e?.message, typeof e?.rpc?.data === 'string' ? e.rpc.data : ''].join(' ').replace(/0x[0-9a-f]+/gi, '').replace(/\d[\d,]*\+? (results|logs|events)/gi, '').match(/\d[\d,]*/g) || []).map(x => Number(x.replace(/,/g, ''))).filter(x => x >= 500 && x < width);
+  return n.length ? Math.min(...n) : null;
+};
 async function getLogsRpc({ address, topic0, topic1, topic2, fromBlock, label }, url) {
   const latest = await latestBlock();
   const topics = [topic0, topic1 || null]; if (topic2) topics.push(topic2);
@@ -1694,7 +1710,7 @@ async function getLogsRpc({ address, topic0, topic1, topic2, fromBlock, label },
       } catch (e) {
         lastErr = e;
         const rateLimited = e instanceof RateLimitError;
-        if (e.rpc && !rateLimited && b - a > 200) {
+        if (e.rpc && !rateLimited && !pastHead(e) && b - a > 200) {
           LOGS_SPAN[url] = Math.min(LOGS_SPAN[url] || Infinity, Math.floor((b - a + 1) / 2)); // later chunks start at the size that works
           const mid = Math.floor((a + b) / 2);
           await fetchRange(a, mid);
@@ -3885,7 +3901,7 @@ const TR = {
   states: loadJSON('tr.states', {}),        // key -> { inRange, side, since }
   log: loadJSON('tr.log', []),              // alert history
   tokens: loadJSON('tr.tokens', {}),        // chain:address -> { symbol, decimals }
-  v4: loadJSON('tr.v4', {}),                // wallet -> { block, ids } incremental scan of v4 NFT transfers
+  v4: loadJSON('tr.v4', {}),                // wallet -> { block, ids, gaps } incremental scan of v4 NFT transfers (gaps: block ranges not searched yet)
   details: loadJSON('tr.details', {}),
   gauges: loadJSON('tr.gauges', {}),        // chain:factory -> { n, pools: [[pool, gauge | 0 | null]], t } Aerodrome gauge index      // key -> fees, rewards, history and prices for the position (see trLoadDetails)
   open: new Set(),                          // expanded rows
@@ -3902,11 +3918,11 @@ const trStatus = msg => { $('#trackStatus').textContent = msg; };
 
 // ---------- discovery ----------
 // Wide-range logs RPCs that rate limit often, and a backup to try when they do (same ranges allowed)
-const LOGS_BACKUP = { 'https://gateway.tenderly.co/public/mainnet': ['https://mainnet.gateway.tenderly.co'], 'https://gateway.tenderly.co/public/arbitrum': ['https://arb1.arbitrum.io/rpc'] };
+const LOGS_BACKUP = { 'https://gateway.tenderly.co/public/mainnet': ['https://mainnet.gateway.tenderly.co'] };
 async function trLogsRpc(chain, address, topics, fromBlock) {
   const url = settings(chain).logsRpc;
   if (!url) throw new Error('no wide-range logs RPC for ' + chain.name);
-  const latest = await latestBlock(chain), out = [];
+  const latest = await logsHead(chain), out = [];
   // 500k-block windows, narrowed once the node shows a smaller limit (Linea allows 10k, Sonic 50k); four windows at a time
   let a = fromBlock;
   const urls = [url, ...(LOGS_BACKUP[url] || [])];
@@ -3917,9 +3933,8 @@ async function trLogsRpc(chain, address, topics, fromBlock) {
       catch (e) {
         if (e instanceof RefusedError) throw e;
         if (e instanceof RateLimitError && (attempt + 1) % urls.length) continue; // rate limited: the backup straight away
-        if (e.rpc && !(e instanceof RateLimitError) && y - x > 500) { // too wide: redo narrower (at the node's stated limit when it gives one)
-          const said = (String(e.message).match(/\d[\d,]*/g) || []).map(n => Number(n.replace(/,/g, ''))).filter(n => n >= 500 && n < y - x + 1);
-          LOGS_SPAN[url] = Math.min(LOGS_SPAN[url] || Infinity, said.length ? Math.min(...said) : Math.floor((y - x + 1) / 4)); return null;
+        if (e.rpc && !(e instanceof RateLimitError) && !pastHead(e) && y - x > 500) { // too wide: redo narrower (at the node's stated limit when it gives one)
+          LOGS_SPAN[url] = Math.min(LOGS_SPAN[url] || Infinity, saidSpan(e, y - x + 1) || Math.floor((y - x + 1) / 4)); return null;
         }
         await sleep(e.hint && e.hint < MAX_HINT_WAIT ? e.hint + 250 : 1500 * (attempt + 1));
       }
@@ -3939,15 +3954,20 @@ async function trLogsRpc(chain, address, topics, fromBlock) {
 }
 // A contract's event logs on any chain, from whichever free source the chain has: a logs RPC (full history), its explorer
 // API (full history), or a public node's recent history only (then `partial` is true).
+let FREE_LOGS_Q = Promise.resolve(); // getLogsRecent works on the network in CHAIN, so those reads go one at a time
 async function chainLogs(chain, address, topics, fromBlock = 0) {
   if (settings(chain).logsRpc) return { ...(await trLogsRpc(chain, address, topics, fromBlock)), partial: false };
   if (esOk(chain)) return { logs: await esLogs(chain, address, topics, fromBlock), latest: await latestBlock(chain), partial: false };
   if (bsOk(chain)) { const logs = await trBlockscoutLogs(chain, address, topics, fromBlock); return { logs: logs.filter(l => parseInt(l.blockNumber, 16) >= fromBlock), latest: await latestBlock(chain), partial: false }; }
   if (chain.freeLogs) {
-    const prev = CHAIN; CHAIN = chain; const was = LOGS_RECENT; LOGS_RECENT = null;
-    try { const logs = await getLogsRecent({ address, topic0: topics[0], topic1: topics[1], topic2: topics[2], topic3: topics[3], fromBlock });
-      return { logs, latest: await latestBlock(chain), partial: !!LOGS_RECENT }; }
-    finally { CHAIN = prev; LOGS_RECENT = was; }
+    const run = FREE_LOGS_Q.then(async () => {
+      const prev = CHAIN; CHAIN = chain; const was = LOGS_RECENT; LOGS_RECENT = null;
+      try { const logs = await getLogsRecent({ address, topic0: topics[0], topic1: topics[1], topic2: topics[2], topic3: topics[3], fromBlock });
+        return { logs, latest: await latestBlock(chain), partial: !!LOGS_RECENT }; }
+      finally { CHAIN = prev; LOGS_RECENT = was; }
+    });
+    FREE_LOGS_Q = run.catch(() => {});
+    return run;
   }
   throw new Error(`no free event-log source for ${chain.name}`);
 }
@@ -4820,54 +4840,179 @@ TR.spam = new Set(loadJSON('tr.spam', []));
 const TR_SPAM_RE = /(\.|-|\s)(org|com|net|io|xyz|app|site|top|gg|cc|me|vip|pro|live|fun|club|info|link|click|claim)\b|https?:|www\.|t\.me|\bclaim|\bvisit|airdrop|\bbonus\b|\bgift\b|\breward(s)?\b/i;
 const trSpamTok = (chain, t) => { const T = TR.tokens[chain + ':' + t]; return !!T && TR_SPAM_RE.test(String(T.symbol || '')); };
 const trSpam = p => TR.spam.has(p.key) || trSpamTok(p.chain, p.t0) || trSpamTok(p.chain, p.t1);
+// V4-GAPS-START  Block ranges still to search, as sorted [from, to] pairs.
+const gapAdd = (gaps, a, b) => {
+  const out = [];
+  for (const [x, y] of [...gaps, ...(a <= b ? [[a, b]] : [])].sort((p, q) => p[0] - q[0])) {
+    const l = out[out.length - 1]; if (l && x <= l[1] + 1) l[1] = Math.max(l[1], y); else out.push([x, y]);
+  }
+  return out;
+};
+const gapCut = (gaps, a, b) => gaps.flatMap(([x, y]) => b < x || a > y ? [[x, y]] : [...(x < a ? [[x, a - 1]] : []), ...(y > b ? [[b + 1, y]] : [])]);
+const gapLeft = gaps => gaps.reduce((s, [x, y]) => s + y - x + 1, 0);
+// the newest n windows of at most `size` blocks
+const gapNext = (gaps, size, n) => {
+  const out = [];
+  for (let i = gaps.length - 1; i >= 0 && out.length < n; i--) for (let b = gaps[i][1]; b >= gaps[i][0] && out.length < n; b -= size) out.push([Math.max(gaps[i][0], b - size + 1), b]);
+  return out;
+};
+// V4-GAPS-END
+const v4Key = (ck, wallet) => ck === 'ethereum' ? wallet : ck + ':' + wallet; // Ethereum keeps its older save key
+// Which of these v4 NFTs the wallet still holds, and the ones with liquidity as positions.
+async function v4Read(ck, wallet, ids) {
+  const chain = CHAINS[ck], V = V4S[ck], owned = [], found = [];
+  if (!ids.length) return { owned, found };
+  const res = await rpcBatch(ids.flatMap(id => [call(V.posm, SEL.ownerOf + encId(id)), call(V.posm, TR_SEL.getPoolAndPositionInfo + encId(id)), call(V.posm, TR_SEL.getPositionLiquidity + encId(id))]), null, chain);
+  ids.forEach((id, i) => {
+    const own = res[3 * i]?.result, info = res[3 * i + 1]?.result, liq = res[3 * i + 2]?.result;
+    if (!own || own === '0x' || addr(words(own)[0]) !== wallet) return;
+    owned.push(id);
+    if (!info || !liq) return;
+    const L = U(words(liq)[0]);
+    if (L === 0n) return;
+    const w = words(info);
+    const packed = U(w[5]);
+    found.push({
+      chain: ck, protocol: 'Uniswap v4', kind: 'v4', app: 'uniswap', nft: V.posm, id, wallet,
+      t0: addr(w[0]), t1: addr(w[1]), pool: keccak256(w.slice(0, 5).join('')), // poolId = keccak256(abi.encode(PoolKey))
+      tl: signed24(packed >> 8n), tu: signed24(packed >> 32n), L: L.toString(), staked: false, key: `${ck}:${V.posm}:${id}`,
+    });
+  });
+  await trTokenMeta(chain, found.flatMap(p => [p.t0, p.t1]));
+  return { owned, found };
+}
 async function trDiscoverV4(wallet, notes) {
   const out = [];
-  for (const [ck, V] of Object.entries(V4S)) {
-    const chain = CHAINS[ck]; if (!chain) continue;
-    const sk = ck === 'ethereum' ? wallet : ck + ':' + wallet; // Ethereum keeps its older save key
+  const one = async ck => {
+    const V = V4S[ck], chain = CHAINS[ck], sk = v4Key(ck, wallet);
     const st = TR.v4[sk] || { block: (V.startBlock || 1) - 1, ids: [] };
+    st.gaps = st.gaps || [];
     // How many v4 NFTs the wallet holds here. None, or all of them already known: no need to read transfer logs.
     let held = null;
     try { const b = (await rpcBatch([call(V.posm, TR_SEL.balanceOf + pad(wallet))], null, chain))[0]; if (b?.result && b.result !== '0x') held = Number(U(words(b.result)[0])); } catch (e) {}
-    if (held === 0) { // none here: start any later look-up from now, not from v4's launch (a few blocks back, for one landing as this ran)
-      st.ids = [];
-      try { st.block = Math.max(st.block, (await latestBlock(chain)) - 50); } catch (e) {}
-      TR.v4[sk] = st; continue;
-    }
+    const upToDate = async () => { st.gaps = []; try { st.block = Math.max(st.block, (await latestBlock(chain)) - 50); } catch (e) {} TR.v4[sk] = st; }; // a few blocks back, for one landing as this ran
+    if (held === 0) { st.ids = []; await upToDate(); return; } // none here: start any later look-up from now, not from v4's launch
     if (held != null && st.ids.length) {
       const own = await rpcBatch(st.ids.map(id => call(V.posm, SEL.ownerOf + encId(id))), null, chain);
-      if (own.filter(o => o?.result && addr(words(o.result)[0]) === wallet).length >= held) held = -1; // nothing new to find
+      if (own.filter(o => o?.result && addr(words(o.result)[0]) === wallet).length >= held) { held = -1; await upToDate(); } // nothing new to find
     }
     if (held !== -1) try {
-      const { logs, latest } = ck === 'ethereum' ? await trLogsRpc(chain, V.posm, [TRANSFER, null, '0x' + pad(wallet)], st.block + 1)
-        : await chainLogs(chain, V.posm, [TRANSFER, null, '0x' + pad(wallet)], st.block + 1);
-      for (const l of logs) { const id = BigInt(l.topics[3]).toString(); if (!st.ids.includes(id)) st.ids.push(id); }
-      st.block = latest;
+      const topics = [TRANSFER, null, '0x' + pad(wallet)], set = settings(chain), add = logs => { for (const l of logs) { const id = BigInt(l.topics[3]).toString(); if (!st.ids.includes(id)) st.ids.push(id); } };
+      let done = false;
+      if (esOk(chain) && (!set.logsRpc || set.logsRpc === chain.logsRpc)) try { // your Etherscan key: the whole history in a few requests
+        const latest = await latestBlock(chain);
+        add(await esLogs(chain, V.posm, topics, st.gaps.length ? st.gaps[0][0] : st.block + 1));
+        st.gaps = []; st.block = latest; done = true;
+      } catch (e) { if (!set.logsRpc) throw e; }
+      if (!done && set.logsRpc) {
+        // Noted as still to search and read in the background (v4HuntAdd), newest first: a node that allows 1,500 blocks a request
+        // needs thousands of them back to v4's launch, which used to hold up every wallet's list.
+        const latest = await logsHead(chain);
+        st.gaps = gapAdd(st.gaps, st.block + 1, latest); st.block = Math.max(st.block, latest);
+        TR.v4[sk] = st;
+        v4HuntAdd(ck, wallet, held);
+      } else if (!done) {
+        const { logs, latest } = await chainLogs(chain, V.posm, topics, st.block + 1);
+        add(logs); st.block = latest;
+      }
       TR.v4[sk] = st;
     } catch (e) {
-      if (/no free event-log source/.test(e.message)) { if (!st.ids.length) continue; }
+      if (/no free event-log source/.test(e.message)) { if (!st.ids.length) { if (held) (TR.v4NoLogs = TR.v4NoLogs || []).push(`${walletName(wallet) || short(wallet)} on ${chain.name} (${held})`); return; } }
       else (TR.v4Miss = TR.v4Miss || new Set()).add(chain.name); // reported once, after every wallet
     }
-    if (!st.ids.length) continue;
-    const res = await rpcBatch(st.ids.flatMap(id => [call(V.posm, SEL.ownerOf + encId(id)), call(V.posm, TR_SEL.getPoolAndPositionInfo + encId(id)), call(V.posm, TR_SEL.getPositionLiquidity + encId(id))]), null, chain);
-    const found = [];
-    st.ids.forEach((id, i) => {
-      const own = res[3 * i]?.result, info = res[3 * i + 1]?.result, liq = res[3 * i + 2]?.result;
-      if (!own || addr(words(own)[0]) !== wallet || !info || !liq) return;
-      const L = U(words(liq)[0]);
-      if (L === 0n) return;
-      const w = words(info);
-      const packed = U(w[5]);
-      found.push({
-        chain: ck, protocol: 'Uniswap v4', kind: 'v4', app: 'uniswap', nft: V.posm, id, wallet,
-        t0: addr(w[0]), t1: addr(w[1]), pool: keccak256(w.slice(0, 5).join('')), // poolId = keccak256(abi.encode(PoolKey))
-        tl: signed24(packed >> 8n), tu: signed24(packed >> 32n), L: L.toString(), staked: false, key: `${ck}:${V.posm}:${id}`,
-      });
-    });
-    await trTokenMeta(chain, found.flatMap(p => [p.t0, p.t1]));
-    out.push(...found);
-  }
+    out.push(...(await v4Read(ck, wallet, st.ids)).found);
+  };
+  await Promise.all(Object.keys(V4S).filter(ck => CHAINS[ck]).map(one));
   return out;
+}
+
+// ---------- background search for Uniswap v4 positions ----------
+// v4 can't list a wallet's NFTs, so they're found from the transfer history. Newest blocks first, asking about every wallet
+// at once (one pass per network however many wallets there are); a wallet drops out once every NFT it holds is known.
+// What's left to search is saved as it goes, so closing the app only pauses it.
+const V4H = { jobs: {}, failed: new Set(), found: [], merging: false }; // jobs: network -> { wallets: Map(wallet -> { held, owned }), pct }
+const v4HuntBusy = () => Object.keys(V4H.jobs).length > 0;
+function v4HuntAdd(ck, wallet, held) {
+  const job = V4H.jobs[ck] = V4H.jobs[ck] || { wallets: new Map(), pct: 0 };
+  if (job.wallets.has(wallet)) { job.wallets.get(wallet).held = held; return; }
+  job.wallets.set(wallet, { held, owned: null });
+  if (job.run) return;
+  job.run = v4HuntNet(ck, job).then(() => V4H.failed.delete(CHAINS[ck].name), e => { console.warn('v4 search stopped', ck, e.message); V4H.failed.add(CHAINS[ck].name); }).then(async () => {
+    delete V4H.jobs[ck]; v4HuntSave(); v4HuntShow();
+    if (v4HuntBusy()) return;
+    await swWait(() => !TR.detailing && !TR.discovering && !TR.checking, 120e3);
+    if (TR.positions.some(p => !TR.details[p.key])) trLoadDetails(TR.positions);
+  });
+}
+function v4HuntShow() {
+  const el = $('#v4Hunt'); if (!el) return;
+  const parts = Object.entries(V4H.jobs).map(([ck, job]) => {
+    const ws = [...job.wallets], held = ws.reduce((n, [, x]) => n + (x.held || 0), 0), got = ws.reduce((n, [, x]) => n + Math.min(x.owned?.size || 0, x.held || 0), 0);
+    return `${CHAINS[ck].name} ${job.pct}% searched, ${got} of ${held} found (${ws.map(([w]) => walletName(w) || short(w)).join(', ')})`;
+  });
+  el.textContent = parts.length ? 'Still searching for Uniswap v4 positions: ' + parts.join('; ')
+    : V4H.failed.size ? `Uniswap v4 search paused (${[...V4H.failed].join(', ')} not answering); it carries on at the next refresh.` : '';
+  el.title = parts.length ? 'Position NFTs found, including emptied ones. Runs in the background and is saved as it goes; positions join the list as they are found.' : '';
+  el.hidden = !el.textContent;
+}
+const v4HuntSave = () => store.set('tr.v4', JSON.stringify(TR.v4));
+async function v4HuntNet(ck, job) {
+  const chain = CHAINS[ck], V = V4S[ck], state = w => TR.v4[v4Key(ck, w)];
+  let saved = Date.now(), fails = 0, turn = 0, span = 0, one = null;
+  for (;;) {
+    for (const [w, x] of job.wallets) {
+      const st = TR.wallets.some(q => q.address === w) ? state(w) : null;
+      if (st && !x.owned) x.owned = new Set((await v4Read(ck, w, st.ids)).owned);
+      if (st && x.held != null && x.owned.size >= x.held) st.gaps = []; // all of them found: older history can't add any
+      if (!st || !st.gaps?.length) job.wallets.delete(w);
+    }
+    const all = [...job.wallets.keys()], ws = chain.logsOne ? all.slice(0, 1) : all; if (!ws.length) return;
+    if (chain.logsOne && ws[0] !== one) { one = ws[0]; span = 0; }
+    const todo = ws.flatMap(w => state(w).gaps).reduce((g, [a, b]) => gapAdd(g, a, b), []), left = gapLeft(todo);
+    span = Math.max(span, left, ...ws.map(w => state(w).span || 0)); for (const w of ws) state(w).span = span;
+    job.pct = Math.floor(100 * (1 - left / span)); v4HuntShow();
+    const url = settings(chain).logsRpc, urls = [url, ...(LOGS_BACKUP[url] || [])], fresh = {};
+    if (!url) return;
+    let bad = null, narrowed = false;
+    await Promise.all(gapNext(todo, LOGS_SPAN[url] || chain.logsSpan || 500000, 2).map(async ([a, b]) => {
+      try {
+        const logs = await rpcOne(urls[turn % urls.length], 'eth_getLogs', [{ address: V.posm, topics: [TRANSFER, null, ws.length > 1 ? ws.map(w => '0x' + pad(w)) : '0x' + pad(ws[0])], fromBlock: '0x' + a.toString(16), toBlock: '0x' + b.toString(16) }]);
+        if (!Array.isArray(logs)) throw new Error('unexpected response');
+        for (const l of logs) {
+          const w = addr(l.topics[2].slice(2)), st = state(w), id = BigInt(l.topics[3]).toString();
+          if (st && !st.ids.includes(id)) { st.ids.push(id); (fresh[w] = fresh[w] || []).push(id); }
+        }
+        for (const w of ws) if (state(w)) state(w).gaps = gapCut(state(w).gaps, a, b);
+      } catch (e) {
+        if (e.rpc && !(e instanceof RateLimitError) && !pastHead(e) && b - a >= 1000 && /range|block|limit|exceed|large|wide|many/i.test(e.message + ' ' + (e.rpc.data || ''))) {
+          LOGS_SPAN[url] = Math.min(LOGS_SPAN[url] || Infinity, saidSpan(e, b - a + 1) || Math.floor((b - a + 1) / 4)); narrowed = true;
+        } else bad = e;
+      }
+    }));
+    for (const [w, ids] of Object.entries(fresh)) {
+      const r = await v4Read(ck, w, ids), x = job.wallets.get(w);
+      r.owned.forEach(id => x?.owned.add(id)); v4HuntMerge(r.found);
+    }
+    if (Date.now() - saved > 15e3) { saved = Date.now(); v4HuntSave(); }
+    if (bad) {
+      turn++;
+      if (++fails > 12) throw bad;
+      await sleep(bad.hint && bad.hint < MAX_HINT_WAIT ? bad.hint + 250 : Math.min(15e3, 1000 * fails));
+    } else { if (!narrowed) fails = 0; await sleep(60); }
+  }
+}
+// Positions the search has just found join the list straight away (a refresh rebuilds the list, so wait for one to end).
+async function v4HuntMerge(found) {
+  V4H.found.push(...found);
+  if (V4H.merging || !V4H.found.length) return;
+  V4H.merging = true;
+  await swWait(() => !TR.discovering, 10 * 60e3);
+  V4H.merging = false;
+  const add = V4H.found.splice(0).filter(p => TR.wallets.some(w => w.address === p.wallet) && !TR.positions.some(q => q.key === p.key) && !trSpam(p));
+  if (!add.length) return;
+  TR.positions.push(...add); trSave();
+  if (TR.checking) TR.recheck = true;
+  else trCheck(true).then(() => trLoadDetails(TR.positions)).catch(() => {});
 }
 
 async function trDiscover() {
@@ -4957,13 +5102,15 @@ async function trDiscoverRun() {
     done++; tick();
   };
   const explorers = async () => {
-    for (const w of wallets) {
+    const todo = wallets.slice(), next = async () => { while (todo.length) await wallet(todo.shift()); };
+    const wallet = async w => {
       const b = by[w], prev = prevOf[w];
       try { b.xps.push(...await trDiscoverV4(w, b.xns)); }
       catch (e) { b.xns.push(`Couldn't read Uniswap v4 positions for ${short(w)}.`); b.xps.push(...prev.filter(p => p.kind === 'v4')); }
       try { b.xps.push(...await trDiscoverFables(w, b.xns)); }
       catch (e) { b.xns.push(`Couldn't read Fables ranges for ${short(w)} (${e.message}); keeping the last known ones.`); b.xps.push(...prev.filter(p => p.kind === 'fables')); }
-    }
+    };
+    await Promise.all([next(), next(), next()]); // three wallets at a time
   };
   await Promise.all([...chains.map(network), explorers()]);
   for (const w of wallets) {
@@ -4971,6 +5118,7 @@ async function trDiscoverRun() {
     next.push(...by[w].xps); notes.push(...by[w].xns);
   }
   if (TR.v4Miss?.size) { notes.push(`Uniswap v4 on ${[...TR.v4Miss].join(', ')}: a wallet holds v4 positions there that couldn't be looked up just now (the explorer is rate limiting); the last known ones are shown and it retries on the next refresh.`); TR.v4Miss = null; }
+  if (TR.v4NoLogs) { notes.push(`Uniswap v4 positions that can't be listed (their networks have no free history to find them in${settings(CHAINS.monad).esKey ? '' : '; a free Etherscan key in the scanner settings covers Monad'}): ${TR.v4NoLogs.join(', ')}. The number is how many position NFTs the wallet holds, including emptied ones.`); TR.v4NoLogs = null; }
   const seen = new Set(), sig = ps => ps.map(p => p.key + ':' + p.L).sort().join();
   const before = sig(TR.positions);
   TR.positions = next.filter(p => !seen.has(p.key) && seen.add(p.key) && !trSpam(p));
@@ -7296,20 +7444,20 @@ async function lpVeLocks(wallets, notes = []) {
 // ---------- Fables (Robinhood Chain): liquidity ranges held by its Uniswap v4 hook, FablesRamp ----------
 // Shown under LP positions (kind 'fables'): priced like a Uniswap v4 position (StateView slot0 of the pool id), with the
 // wallet's share of the range's liquidity as its liquidity. The ramp is an ERC-6909 ledger with one id per range, minted to
-// depositors, so a wallet's ranges come from its Transfer events (Blockscout; saved, re-read every 30 minutes). Per range:
+// depositors, so a wallet's ranges come from its Transfer events (saved; new blocks read every 30 minutes). Per range:
 // userPosition(id, user) → shares; rangeState(id) → total shares, range liquidity; rangeKey(id) → pool key and ticks.
 // FABLES emissions and unclaimed fees aren't counted.
 const FABLES = { ramp: '0x08e52564bad99e05a694b4809f397edca417a080', transfer: '0x1b3d7edb2e9c0b0e7c525b20aaaef0f5940d2ed71663c7d39266ecafac728859',
   userPosition: '4eb5c4fd', rangeState: '41b69b2a', rangeKey: '2e32a3b0' };
-LOOP.fables = loadJSON('loop.fables', {}); // wallet -> { t, ids: [range id] }
+LOOP.fables = loadJSON('loop.fables', {}); // wallet -> { t, to: last block read, ids: [range id] }
 async function trDiscoverFables(wallet, notes) {
   const ch = CHAINS.robinhood, out = [], wallets = [wallet];
   for (const w of wallets) {
     const c = LOOP.fables[w];
     if (c && Date.now() - c.t < 30 * 60e3) continue;
     try {
-      const ls = await trBlockscoutLogs(ch, FABLES.ramp, [FABLES.transfer, null, '0x' + pad(w)]);
-      LOOP.fables[w] = { t: Date.now(), ids: [...new Set([...(c?.ids || []), ...ls.map(l => String((l.topics || l.t)[3]).toLowerCase())])] };
+      const { logs: ls, latest } = await chainLogs(ch, FABLES.ramp, [FABLES.transfer, null, '0x' + pad(w)], c?.to ? c.to - 1000 : 0);
+      LOOP.fables[w] = { t: Date.now(), to: latest, ids: [...new Set([...(c?.ids || []), ...ls.map(l => String((l.topics || l.t)[3]).toLowerCase())])] };
       store.set('loop.fables', JSON.stringify(LOOP.fables));
     } catch (e) { notes.push(`Couldn't list Fables ranges for ${short(w)} (${e instanceof LimitedError ? 'Blockscout is rate limiting' : e.message})${c ? '; using the saved list' : ''}.`); }
   }
@@ -10502,6 +10650,7 @@ async function swScanOne(a) {
   const held0 = window.__swHeldMs || 0, heldNow = () => (window.__swHeldMs || 0) - held0 + (window.__swHold ? Date.now() - (window.__swHoldSince || Date.now()) : 0);
   const left = () => Math.max(5e3, SW_SCAN_MAX_MS - (Date.now() - t0 - heldNow()));
   await Promise.race([trDiscover(), sleep(left())]);
+  if (v4HuntBusy()) { step('finding Uniswap v4 positions'); await swWait(() => !v4HuntBusy(), Math.min(left(), 120e3)); if (v4HuntBusy()) TR.notes.push('Still searching for older Uniswap v4 positions; it carries on at the next scan.'); }
   step('reading lending, Pendle, Curve and balances'); lpRefresh(true);
   step('pricing positions');
   await Promise.race([(async () => { await trCheck(true); await trLoadDetails(TR.positions, true); })(), sleep(left())]);
