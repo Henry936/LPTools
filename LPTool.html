@@ -5242,17 +5242,27 @@ async function trLoadDetails(list, force) {
   if (!todo.length) return;
   TR.detailing = true;
   try {
+    // Pass 1, every chain: values, unclaimed fees and rewards. Pass 2: each position's history (open date, fees collected,
+    // rewards claimed) for earned APR. In one pass, a chain's prices waited for every earlier chain's history, so a newly
+    // added wallet could sit for minutes with values in its quote token and no unclaimed or APR.
+    const outs = {};
     for (const chainKey of Object.keys(CHAINS)) {
       const ps = todo.filter(p => p.chain === chainKey);
       if (!ps.length) continue;
-      try { await trDetailsChain(CHAINS[chainKey], ps, force); }
+      try { outs[chainKey] = await trDetailsChain(CHAINS[chainKey], ps, force); trRender(); }
       catch (e) { console.warn('Position details failed on ' + chainKey, e); }
+    }
+    trSave();
+    for (const [chainKey, out] of Object.entries(outs)) {
+      try { await trHistoryChain(CHAINS[chainKey], todo.filter(p => p.chain === chainKey && out[p.key]), out, force); }
+      catch (e) { console.warn('Position history failed on ' + chainKey, e); }
+      trRender();
     }
   } finally { TR.detailing = false; }
   trSave(); trRender();
 }
 
-async function trDetailsChain(chain, ps, force) {
+async function trDetailsChain(chain, ps, force) { // steps 1-3; returns this refresh's details, which trHistoryChain completes
   // 1. Pool state.
   const pools = [...new Map(ps.map(p => [p.pool, p])).values()];
   const poolReqs = pools.map(p => {
@@ -5402,9 +5412,13 @@ async function trDetailsChain(chain, ps, force) {
     d.vol7 = v7[i];
   });
 
-  // 4. History: when it was opened, fees already collected, rewards already claimed. (Slow, so a new position is shown first.)
-  const fresh = ps.filter(p => !TR.details[p.key]);
-  if (fresh.length) { for (const p of fresh) TR.details[p.key] = out[p.key]; trRender(); }
+  Object.assign(TR.details, out);
+  return out;
+}
+
+// 4. History: when it was opened, fees already collected, rewards already claimed. Slow (an explorer search, or a search
+// through past blocks, per position), so it runs after every chain's prices, fees and rewards are in (see trLoadDetails).
+async function trHistoryChain(chain, ps, out, force) {
   const claims = {};
   for (const p of ps) {
     const d = out[p.key];
