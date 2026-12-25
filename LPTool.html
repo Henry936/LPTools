@@ -678,6 +678,17 @@ table.ra-calc{font-size:12.5px;max-width:980px} table.ra-calc td{padding:5px 10p
     <div class="mix sw-prog"><i id="swBar" style="width:0%;background:var(--accent)"></i></div>
     <div class="chips" id="swGroups" style="margin-top:12px"></div>
   </div>
+  <div class="panel" id="gaPanel" style="margin-top:12px">
+    <div class="section-title"><h2>Group move alerts</h2><span class="toolbar"><button type="button" id="gaClear" hidden>Clear the list</button></span></div>
+    <div class="watch-opts" style="margin:8px 0 10px">
+      <label class="check"><input type="checkbox" id="gaOn"> Alert me when</label>
+      <input id="gaN" class="al-n" inputmode="numeric" style="width:52px" aria-label="Number of wallets"><span class="small">or more wallets enter the same position within</span>
+      <select id="gaDays" aria-label="Time window" style="width:auto"><option value="1">1 day</option><option value="2">2 days</option><option value="3">3 days</option><option value="7">7 days</option></select>
+      <span class="small">with at least $</span><input id="gaMin" class="al-n" inputmode="decimal" style="width:84px" aria-label="Minimum size per wallet"><span class="small">each</span>
+    </div>
+    <div id="gaList"></div>
+    <p class="note">Covers every wallet in your list, whichever group is selected. Each wallet is scanned about once a day, so an alert can come a day or more after the move. A wallet needs two earlier scans before its moves count. Alerts go out through your <a href="#" data-gotab="tracker" data-goalerts>My Wallets alert settings</a>, without a sound on this PC.</p>
+  </div>
   <div class="panel" style="margin-top:12px">
     <div class="toolbar sw-views" id="swViews">
       <button type="button" data-swv="money">Where the money is</button><button type="button" data-swv="positions">Popular positions</button><button type="button" data-swv="flows">Flows</button><button type="button" data-swv="coins">Coins</button><button type="button" data-swv="wallets">Wallets</button>
@@ -10480,6 +10491,7 @@ const SW_EVERY_MS = 24 * 3600e3; // rescan a wallet once its last scan is a day 
 const SW_EVERY_SMALL_MS = 24 * 3600e3;
 const SW_SCAN_MAX_MS = 5 * 60e3; // give up on one wallet after 5 minutes (keeps what it found)
 const SW_KEEP = 40;              // scans kept per wallet
+const SW_COVER = 1;              // add 1 whenever the page learns to read a new protocol or network, so positions it newly sees aren't taken for new entries (group move alerts)
 const SW = {
   list: loadJSON('sw.list', []), // [{ a, n: name, g: [groups], db: DeBank value at import or null, add: time }]
   snaps: {},                     // address -> [{ t, total, pos: [...], coins: [...], ms, notes }]
@@ -10493,7 +10505,7 @@ const swDb = () => new Promise((res, rej) => { const r = indexedDB.open('lpscan-
 async function swIdb(mode, fn) { const db = await swDb(); return new Promise((res, rej) => { const t = db.transaction('snaps', mode), q = fn(t.objectStore('snaps')); t.oncomplete = () => res(q?.result); t.onerror = t.onabort = () => rej(t.error); }); }
 async function swLoad() {
   try { const all = await swIdb('readonly', s => s.getAll()), keys = await swIdb('readonly', s => s.getAllKeys()); keys.forEach((k, i) => { SW.snaps[k] = all[i] || []; }); } catch (e) { SW.err = `Couldn't open the saved scans (${e.message})`; }
-  SW.loaded = true; swRender();
+  SW.loaded = true; swRender(); gaCheck(false);
 }
 const swPutSnaps = a => swIdb('readwrite', s => s.put(SW.snaps[a] || [], a)).catch(() => {});
 const swDelSnaps = a => swIdb('readwrite', s => s.delete(a)).catch(() => {});
@@ -10646,9 +10658,10 @@ window.addEventListener('message', e => {
     if (SW.forceA) SW.lastEnd = 0; // another "Scan now" is waiting: no gap before it
     if (!SW.list.some(w => w.a === r.a)) return; // removed meanwhile
     if (r.err && !r.pos) { const s = SW.snaps[r.a] = SW.snaps[r.a] || []; s.push({ t: Date.now(), err: r.err, total: null, pos: [], coins: [] }); }
-    else (SW.snaps[r.a] = SW.snaps[r.a] || []).push({ t: r.t, total: r.total, pos: r.pos, coins: r.coins, ms: r.ms, notes: r.notes || [] });
+    else (SW.snaps[r.a] = SW.snaps[r.a] || []).push({ t: r.t, total: r.total, pos: r.pos, coins: r.coins, ms: r.ms, notes: r.notes || [], cv: SW_COVER, ...(r.hunt ? { hunt: true } : {}), ...(r.cut ? { cut: true } : {}) });
     SW.snaps[r.a] = SW.snaps[r.a].filter(x => x.t).slice(-SW_KEEP);
     swPutSnaps(r.a);
+    gaCheck(true);
     swRender(); setTimeout(swTick, SW.forceA ? 50 : SW_GAP_MS + 50);
     if (!$('#swDetail')?.hidden && $(`#swDetail [data-swnowslot="${r.a}"]`)) swDetail(r.a); // its box is open: show the new scan
   }
@@ -10671,6 +10684,7 @@ async function swScanOne(a) {
   while (!(await swWait(() => [LOOP, PD, CV, ID].every(m => !m.busy && m.last >= t0), left())) && window.__swHold) {} // a hold doesn't use up the time
   TR.lastDiscover = Date.now(); TR.nextCheck = Date.now() + 3600e3; // the scanner page shouldn't start its own refreshes
   const r = swCollect(a); r.ms = Date.now() - t0;
+  r.hunt = v4HuntBusy(); r.cut = r.ms - heldNow() >= SW_SCAN_MAX_MS; // incomplete: group move alerts don't compare with it
   r.notes = [...(TR.notes || []), ...(LOOP.notes || []), ...(PD.notes || []), ...(CV.notes || []), ...(ID.notes || [])].filter(n => typeof n === 'string').slice(0, 8);
   return r;
 }
@@ -10737,6 +10751,105 @@ function swRoll(pairs, keyOf, nameOf, list) {
     r.dv = [...withBefore].reduce((s, a) => s + (r.ws.get(a) || 0), 0) - r.vb;
   }
   return [...m.values()];
+}
+
+// ---------- Group move alerts: several Smart Wallets entering the same position within a few days ----------
+// SW-GROUP-START (pure logic, no page access; tested by tests/group-alerts.test.js)
+// A wallet "entered" a position when a scan finds it (at the chosen size or more) and no scan from the 7 days before did, at
+// even half that size. At least two earlier complete scans are needed, so one incomplete scan can't make an old position look
+// new. Not used as "earlier" scans: failed ones, ones cut short (cut), and ones made before this page could read more
+// protocols (cv, see SW_COVER). While a wallet's old Uniswap v4 positions were still being searched for (hunt), a v4 position
+// turning up isn't counted either.
+const GA_BACK = 7 * 86400e3;
+const gaHunt = s => !!s.hunt || (s.notes || []).some(n => /older Uniswap v4/i.test(n));
+const gaSum = s => { const m = new Map(); for (const x of s.pos || []) { const r = m.get(x.id); if (r) r.v += x.v || 0; else m.set(x.id, { v: x.v || 0, x }); } return m; };
+function gaEntries(snaps, o, now) { // one wallet's scans, oldest first -> [{ id, t: when first seen, from: the scan before, v, x }]
+  const good = (snaps || []).filter(s => s && s.t && !s.err), sums = good.map(gaSum), out = new Map();
+  const had = (m, id) => { const v = m.get(id)?.v || 0; return v > 0 && v >= o.min / 2; };
+  let last = good.length - 1; while (last > 0 && good[last].cut) last--; // the latest complete scan says what it still holds
+  good.forEach((s, i) => {
+    if (s.t < now - o.days * 86400e3 || s.t > now) return;
+    const base = []; for (let j = 0; j < i; j++) if (!good[j].cut && (good[j].cv || 1) === (s.cv || 1)) base.push(j);
+    if (base.length < 2) return;
+    const use = base.filter((j, k) => k >= base.length - 2 || good[j].t >= s.t - GA_BACK), prev = good[base[base.length - 1]];
+    for (const [id, r] of sums[i]) {
+      if (!(r.v > 0 && r.v >= o.min) || use.some(j => had(sums[j], id))) continue;
+      if (r.x.k === 'LP' && /v4/i.test(r.x.pr || '') && gaHunt(prev)) continue;
+      const cur = i >= last ? r : sums[last].get(id);
+      if (!cur || !had(new Map([[id, cur]]), id)) continue; // already left
+      out.set(id, { id, t: s.t, from: prev.t, v: cur.v, x: cur.x });
+    }
+  });
+  return [...out.values()];
+}
+// Every wallet's entries against the moves already listed: { fresh: new moves, joined: [move, wallets that followed] }.
+// A wallet's entry counts once: one already listed (same wallet, position and time) can't set off a second alert.
+function gaFind(list, snaps, moves, o, now) {
+  const by = new Map();
+  for (const w of list) for (const e of gaEntries(snaps[w.a], o, now)) (by.get(e.id) || by.set(e.id, []).get(e.id)).push({ ...e, a: w.a });
+  const fresh = [], joined = [];
+  for (const [id, es] of by) {
+    const prior = moves.filter(m => m.id === id), rest = es.filter(e => !prior.some(m => m.ws.some(w => w.a === e.a && w.t === e.t)));
+    if (!rest.length) continue;
+    const open = prior.find(m => now - m.t < o.days * 86400e3);
+    const ws = rest.sort((x, y) => y.v - x.v).map(e => ({ a: e.a, t: e.t, v: e.v }));
+    if (open) { joined.push([open, ws]); continue; }
+    if (rest.length < o.n) continue;
+    const x = rest[0].x;
+    fresh.push({ id, t: now, from: Math.min(...rest.map(e => e.from)), ws, x: { k: x.k, pr: x.pr, ch: x.ch, id, nm: x.nm, apr: x.apr ?? null, ...(x.u ? { u: x.u } : {}), ...(x.pu !== undefined ? { pu: x.pu } : {}) } });
+  }
+  return { fresh, joined };
+}
+// SW-GROUP-END
+const GA = { on: true, n: 3, days: 2, min: 1000, moves: [], ...loadJSON('sw.moves', {}) };
+const gaSave = () => store.set('sw.moves', JSON.stringify(GA));
+// say: send alerts for new moves (after a scan). Otherwise (page start, changed settings) they're only listed.
+function gaCheck(say) {
+  if (SIDE || !SW.loaded) return;
+  const now = Date.now();
+  if (GA.on) {
+    const { fresh, joined } = gaFind(SW.list, SW.snaps, GA.moves, GA, now);
+    for (const [m, ws] of joined) m.ws.push(...ws);
+    for (const m of fresh) { m.said = !!say; GA.moves.unshift(m); if (say) gaSend(m); }
+  }
+  GA.moves = GA.moves.filter(m => now - m.t < 30 * 86400e3).slice(0, 200);
+  gaSave(); gaRender();
+}
+function gaSend(m) {
+  const clean = s => String(s ?? '').replace(/[<>]/g, ''), u = swLink(m.x, false); // names can come from a token contract
+  const who = m.ws.slice(0, 6).map(w => `${clean(swName(w.a))} ${swMoney(w.v)}`).join(', ') + (m.ws.length > 6 ? ` and ${m.ws.length - 6} more` : '');
+  trSend(`${m.ws.length} smart wallets entered ${clean(m.x.nm)}`, `${clean(m.x.k)} · ${clean(m.x.pr)} · ${clean(swChain(m.x.ch))}${m.x.apr != null ? ` · ${swPct(m.x.apr)} APR` : ''}. ${who}.${u ? '\n' + u : ''}`, 'watch', false, true);
+}
+function gaRender() {
+  const el = $('#gaList'); if (SIDE || !el) return;
+  for (const [id, v] of [['#gaN', GA.n], ['#gaMin', GA.min]]) if (document.activeElement !== $(id)) $(id).value = v;
+  $('#gaOn').checked = GA.on; $('#gaDays').value = String(GA.days);
+  const L = GA.moves.filter(m => !m.hide);
+  $('#gaClear').hidden = !L.length;
+  el.innerHTML = !L.length ? `<p class="muted small" style="margin:0">${GA.on ? 'No group moves found yet. They\'re looked for after every wallet scan.' : 'Off.'}</p>`
+    : `<div class="tablewrap"><table class="sw-t"><thead><tr><th class="l">Position</th><th>Wallets</th><th>Their total</th><th>APR</th><th>Found</th><th></th></tr></thead><tbody>${L.slice(0, 10).map(m => `<tr>
+      <td class="l"><b>${escHtml(m.x.nm)}</b><span class="acts after">${swOpenBtn(m.x)}</span><div class="muted small">${escHtml(m.x.k)} · ${escHtml(m.x.pr)} · ${escHtml(swChain(m.x.ch))}</div></td>
+      <td><b class="pos">${m.ws.length}</b><div class="muted small">${m.ws.slice(0, 4).map(w => `${escHtml(swName(w.a))} ${swMoney(w.v)}`).join(', ')}${m.ws.length > 4 ? ` +${m.ws.length - 4} more` : ''}</div></td>
+      <td>${swMoney(m.ws.reduce((s, w) => s + w.v, 0))}</td><td>${swPct(m.x.apr)}</td>
+      <td class="muted small">${swAgo(m.t)}${m.said ? '' : '<div title="Found when the page opened or the settings changed, so no alert was sent">listed only</div>'}</td>
+      <td><button type="button" class="act" data-gahide="${GA.moves.indexOf(m)}">Dismiss</button></td></tr>`).join('')}</tbody></table></div>${L.length > 10 ? `<p class="muted small" style="margin:6px 0 0">+${L.length - 10} older</p>` : ''}`;
+}
+function setupGroupMoves() {
+  const p = $('#gaPanel'); if (SIDE || !p) return;
+  p.addEventListener('change', e => {
+    const id = e.target.id, num = (v, d, lo, hi) => { const x = parseFloat(v); return isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
+    if (id === 'gaOn') GA.on = e.target.checked;
+    else if (id === 'gaN') e.target.value = GA.n = Math.round(num(e.target.value, GA.n, 2, 50));
+    else if (id === 'gaDays') GA.days = +e.target.value || 2;
+    else if (id === 'gaMin') e.target.value = GA.min = num(String(e.target.value).replace(/[$,\s]/g, ''), GA.min, 0, 1e9);
+    else return;
+    gaCheck(false);
+  });
+  p.addEventListener('click', e => { // hidden, not deleted: a deleted move would be found again
+    const h = e.target.closest('[data-gahide]');
+    if (h) { const m = GA.moves[+h.dataset.gahide]; if (m) m.hide = true; } else if (e.target.id === 'gaClear') for (const m of GA.moves) m.hide = true; else return;
+    gaSave(); gaRender();
+  });
 }
 
 // ---------- page ----------
@@ -10936,6 +11049,7 @@ function setupSmart() {
   });
   $('#swFilter')?.addEventListener('input', e => { SW.f = e.target.value.trim().toLowerCase(); SW.open = null; swViewRender(); }); // stays on the current view
   $('#swView')?.addEventListener('click', e => { if (e.target.id === 'swFilterClear') { $('#swFilter').value = ''; SW.f = ''; swViewRender(); } });
+  setupGroupMoves();
   swLoad();
   for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) document.addEventListener(ev, swUserActive, { capture: true, passive: true });
   document.addEventListener('visibilitychange', swHoldSync);
