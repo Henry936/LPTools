@@ -7718,11 +7718,56 @@ async function lpFluidMerkl(positions) {
 }
 
 // ---------- refresh ----------
+// ---------- the current deposit, and which Merkl rewards are its own ----------
+// LP-RUN-START (pure logic, no page access; tested by tests/current-deposit.test.js)
+// P&L and APR earned cover the deposit that's open now. A position that was emptied and opened again (the same Aave pool,
+// Morpho market or Fluid NFT) counts from the reopening: the latest moment both sides were back to nothing, provided the
+// deposits since then explain what's there now (otherwise an earlier one, or the whole history). cur: { c, d } token -> amount
+// held now. Returns { flows, earlier: there was a closed deposit before, share: this deposit's part of all size x time }.
+function lpRunOf(all, cur, pxOf, now) {
+  const fs = (all || []).filter(f => f.t > 0 && isFinite(f.amt)).sort((a, b) => a.t - b.t), whole = { flows: all || [], earlier: false, share: 1 };
+  const bal = {}, peak = {}, starts = [];
+  fs.forEach((f, i) => {
+    const k = f.side + f.tok; bal[k] = (bal[k] || 0) + f.amt; peak[k] = Math.max(peak[k] || 0, bal[k]);
+    if (i === fs.length - 1 || fs[i + 1].t === f.t) return; // the end of a transaction, with something after it
+    // interest makes the last withdrawal (or repayment) larger than what was put in, so an emptied side is at or below zero
+    if (Object.keys(bal).every(q => { const px = pxOf(q.slice(1)); return bal[q] <= peak[q] * 1e-6 || (px > 0 && bal[q] * px < 1); })) { starts.push(i + 1); for (const q in bal) bal[q] = 0; }
+  });
+  const explains = run => ['c', 'd'].every(side => Object.entries(cur[side] || {}).every(([tok, have]) => {
+    const put = run.filter(f => f.side === side && f.tok === tok).reduce((s, f) => s + f.amt, 0), px = pxOf(tok);
+    return have <= put * 1.15 || (px > 0 && have * px < 1);
+  }));
+  const at = starts.reverse().find(i => explains(fs.slice(i)));
+  if (at == null) return whole;
+  // size x time (both sides, at today's prices) of a stretch of the history
+  const area = (list, end) => { let s = 0, size = {}, last = list[0]?.t; for (const f of list) { s += Object.values(size).reduce((x, v) => x + Math.max(0, v), 0) * (f.t - last); const k = f.side + f.tok; size[k] = (size[k] || 0) + f.amt * (pxOf(f.tok) || 0); last = f.t; } return s + Object.values(size).reduce((x, v) => x + Math.max(0, v), 0) * (end - last); };
+  const mine = area(fs.slice(at), now), before = area(fs.slice(0, at), fs[at - 1].t);
+  return { flows: fs.slice(at), earlier: true, share: mine + before > 0 ? mine / (mine + before) : 1 };
+}
+// The Fluid NFT a Merkl reward was earned on: its reason is "FluidVaultBorrow_0x<vault>_<NFT>", or just the NFT number
+const lpMerklNft = reason => (String(reason ?? '').match(/(?:^|_)(\d+)$/) || [])[1] || null;
+// Shares one reward out over the open positions in its vault or market: [[position, earned part, unclaimed part]].
+// Merkl keeps one running total per wallet and vault, so on Fluid only the reward's own NFT earned it; one from a closed NFT
+// (or not saying which) adds to no position's earnings, but what's still to claim is yours, so it stays in unclaimed.
+function lpMerklShare(item, hits, sizeOf) {
+  const tot = hits.reduce((s, p) => s + sizeOf(p), 0), part = p => tot > 0 ? sizeOf(p) / tot : 1 / hits.length;
+  if (hits[0]?.proto !== 'Fluid') return hits.map(p => [p, part(p) * (p.runShare ?? 1), part(p)]);
+  const own = item.nft && hits.find(p => String(p.nft) === item.nft);
+  return own ? [[own, own.runShare ?? 1, 1]] : hits.map(p => [p, 0, part(p)]);
+}
+// LP-RUN-END
+function lpCurrentRun(p) {
+  const cur = { c: {}, d: {} }; for (const s of ['c', 'd']) for (const x of s === 'c' ? p.coll : p.debt) cur[s][x.token] = (cur[s][x.token] || 0) + x.amt;
+  const r = lpRunOf(p.flows, cur, t => [...p.coll, ...p.debt].find(x => x.token === t)?.px ?? p.flowPx?.[(t === LP_ETH ? LP_WETH : t).toLowerCase()] ?? null, Date.now() / 1000);
+  p.flows = r.flows; p.reopened = r.earlier; p.runShare = r.share;
+}
+
 // ---------- Merkl rewards earned by each position (for APR earned) ----------
 // Merkl pays incentives to the wallet, not into the position, so the deposit history never sees them. Per wallet, Merkl's API
 // lists every reward with a per-campaign breakdown: amount is cumulative (claimed included), pending is earned but not yet in a
 // Merkle root. A breakdown belongs to a position when its reason names the vault (or Morpho market), or when its campaign does;
-// campaigns are looked up once and the addresses they mention saved in this browser.
+// campaigns are looked up once and the addresses they mention saved in this browser. Two listings are read: /rewards has each
+// campaign's part and its reason (which names the Fluid NFT), /rewards/breakdowns the vault behind each opportunity.
 LOOP.merklCamp = loadJSON('loop.merklCamp', {}); // campaignId -> [addresses and ids mentioned by the campaign]
 async function lpMerklRewards(positions, notes) {
   const want = positions.filter(p => p.chain === 'ethereum' && (p.proto === 'Fluid' || (p.proto === 'Morpho' && p.marketId)) && !p.smart);
@@ -7730,25 +7775,26 @@ async function lpMerklRewards(positions, notes) {
   const keyOf = p => p.proto === 'Fluid' ? p.vault.toLowerCase() : p.marketId.toLowerCase();
   const num = x => { const n = Number(x); return isFinite(n) ? n : 0; };
   for (const w of [...new Set(want.map(p => p.wallet))]) {
-    let data = null;
-    for (const url of [`https://api.merkl.xyz/v4/users/${w}/rewards/breakdowns?chainIds=1`, `https://api.merkl.xyz/v4/users/${w}/rewards?chainId=1&breakdownPage=0`]) {
-      try { const j = await (await fetchT(url, {}, 20000)).json(); if (Array.isArray(j) ? j.length : j && !j.message) { data = j; break; } } catch (e) {}
-    }
-    if (!data) { notes.push(`Couldn't read Merkl rewards for ${short(w)}; APR earned leaves them out.`); continue; }
-    const chains = Array.isArray(data) ? data : data.data || [data];
+    const mine = want.filter(p => p.wallet === w);
+    const get = async url => { try { const j = await (await fetchT(url, {}, 20000)).json(); return Array.isArray(j) ? j : j && !j.message ? j.data || [j] : null; } catch (e) { return null; } };
+    const [byOpp, byCamp] = await Promise.all([get(`https://api.merkl.xyz/v4/users/${w}/rewards/breakdowns?chainIds=1`), get(`https://api.merkl.xyz/v4/users/${w}/rewards?chainId=1&breakdownPage=0`)]);
+    if (!byOpp && !byCamp) { notes.push(`Couldn't read Merkl rewards for ${short(w)}; APR earned leaves them out.`); continue; }
+    const split = !!byCamp?.some(c => c?.rewards?.some(r => r.breakdowns?.length)); // else only totals per vault, which can't be told apart by NFT
+    if (!split && mine.some(p => p.proto === 'Fluid') && byOpp?.some(c => c?.rewards?.length)) notes.push(`Merkl didn't say which position earned what for ${short(w)}; P&L and APR earned leave out Merkl on Fluid until it does.`);
+    const opp = {}; for (const c of byOpp || []) for (const r of c?.rewards || []) for (const b of r.breakdowns || []) if (b.opportunity?.id) opp[b.opportunity.id] = JSON.stringify(b.opportunity).toLowerCase();
     const items = []; // { campaignId, text, usd }
-    for (const c of chains) for (const r of c?.rewards || []) {
+    for (const c of split ? byCamp : byOpp || []) for (const r of c?.rewards || []) {
       const dec = num(r.token?.decimals ?? 18), price = r.token?.price != null ? num(r.token.price) : null;
       for (const b of r.breakdowns || []) {
         const amt = (num(b.amount) + num(b.pending)) / 10 ** dec; // cumulative, claimed included, plus not-yet-rooted
         if (!(amt > 0)) continue;
         const uncl = Math.max(0, num(b.amount) - num(b.claimed) + num(b.pending)) / 10 ** dec; // still to claim (part of what you own)
-        items.push({ campaignId: String(b.campaignId || ''), text: JSON.stringify(b).toLowerCase(), amt, uncl, sym: r.token?.symbol || '?', price, token: String(r.token?.address || '').toLowerCase() });
+        items.push({ campaignId: String(b.campaignId || ''), known: !!opp[b.opportunityId], nft: lpMerklNft(b.reason), text: JSON.stringify(b).toLowerCase() + (opp[b.opportunityId] || ''), amt, uncl, sym: r.token?.symbol || '?', price, token: String(r.token?.address || '').toLowerCase() });
       }
     }
     if (!items.length) continue;
     // campaigns we haven't seen: which addresses / ids they mention
-    const todo = [...new Set(items.map(i => i.campaignId).filter(id => id && !LOOP.merklCamp[id]))].slice(0, 40);
+    const todo = [...new Set(items.filter(i => !i.known).map(i => i.campaignId).filter(id => id && !LOOP.merklCamp[id]))].slice(0, 40);
     for (const id of todo) {
       try {
         const t = JSON.stringify(await (await fetchT(`https://api.merkl.xyz/v4/campaigns?campaignId=${id}`, {}, 15000)).json()).toLowerCase();
@@ -7759,30 +7805,28 @@ async function lpMerklRewards(positions, notes) {
     // missing token prices
     const noPx = [...new Set(items.filter(i => i.price == null && i.token).map(i => i.token))];
     let px = {}; if (noPx.length) { try { px = await usdPrices(noPx, CHAINS.ethereum); } catch (e) {} }
-    const mine = want.filter(p => p.wallet === w);
     for (const i of items) {
       const hits = mine.filter(p => { const k = keyOf(p); return i.text.includes(k.slice(2)) || (LOOP.merklCamp[i.campaignId] || []).includes(k); });
       if (!hits.length) continue;
-      const ip = i.price ?? px[i.token] ?? 0, usd = i.amt * ip;
-      // several positions in the same vault or market: split by size, since Merkl rewards the wallet's total there
-      const tot = hits.reduce((s, p) => s + (p.collUsd || 0) + (p.debtUsd || 0), 0) || hits.length;
-      for (const p of hits) {
-        const share = ((p.collUsd || 0) + (p.debtUsd || 0)) / tot || 1 / hits.length;
-        p.merklEarned = (p.merklEarned || 0) + usd * share;
-        (p.merklParts = p.merklParts || []).push(`${fmt(i.amt * share, 2)} ${i.sym}`);
-        if (hits.length > 1) p.merklShared = true;
-        if (i.uncl > 0 && ip > 0) { const m = (p.merklUncl = p.merklUncl || {}); m[i.sym] = (m[i.sym] || 0) + i.uncl * share; p.merklUnclUsd = (p.merklUnclUsd || 0) + i.uncl * share * ip; }
+      const ip = i.price ?? px[i.token] ?? 0;
+      for (const [p, earned, open] of lpMerklShare(i, hits, p => (p.collUsd || 0) + (p.debtUsd || 0))) {
+        if (earned > 0) { p.merklEarned = (p.merklEarned || 0) + i.amt * ip * earned; const m = (p.merklAmts = p.merklAmts || {}); m[i.sym] = (m[i.sym] || 0) + i.amt * earned; }
+        if (i.uncl > 0 && ip > 0 && open > 0) {
+          const m = (p.merklUncl = p.merklUncl || {}); m[i.sym] = (m[i.sym] || 0) + i.uncl * open; p.merklUnclUsd = (p.merklUnclUsd || 0) + i.uncl * open * ip;
+          if (!(earned > 0)) p.merklOldUsd = (p.merklOldUsd || 0) + i.uncl * open * ip;
+        }
       }
     }
+    for (const p of mine) if (p.merklAmts) p.merklParts = Object.entries(p.merklAmts).map(([s, a]) => `${p.reopened ? '≈' : ''}${fmt(a, 2)} ${s}`);
     // Merkl rewards still to claim count as unclaimed on their position, like the protocols' own rewards
     for (const p of mine) if (p.merklUnclUsd > 0.005) {
-      const txt = Object.entries(p.merklUncl).map(([s, a]) => `${fmt(a, a < 10 ? 3 : 2)} ${s} on Merkl`).join(', ');
+      const txt = Object.entries(p.merklUncl).map(([s, a]) => `${fmt(a, a < 10 ? 3 : 2)} ${s} on Merkl`).join(', ') + (p.merklOldUsd > 0.005 ? ` ($${fmt(p.merklOldUsd, 2)} of it from positions you've closed, so not in this one's P&L)` : '');
       p.unclaimed = { usd: (p.unclaimed?.usd || 0) + p.merklUnclUsd, text: [p.unclaimed?.text, txt].filter(Boolean).join(', ') };
     }
   }
 }
 
-// ---------- APR earned since the first deposit ----------
+// ---------- APR earned since the current deposit was opened ----------
 // Each position's deposits, withdrawals, borrows and repays ("flows": { t, tok, side 'c' collateral | 'd' debt, amt }, amt in
 // token units, + adds to that side). Sources: Ethereum Aave and Morpho from the wallet's saved history (lpEvents); Base Aave
 // and Morpho from Blockscout; Fluid from the vault's LogOperate events (logs RPC). Monad and HyperEVM have no free log source here.
@@ -7875,7 +7919,7 @@ async function lpHistory(positions, notes) {
     try { const px = await usdPrices([...set].map(t => t === LP_ETH ? LP_WETH : t), anyChain(ck)); for (const p of positions.filter(p => p.chain === ck)) p.flowPx = px; } catch (e) {}
   }
 }
-// Earned since the first deposit, in USD at today's prices: interest (what each side grew or shrank by beyond the flows) plus the
+// Earned since the current deposit was opened (lpCurrentRun), in USD at today's prices: interest (what each side grew or shrank by beyond the flows) plus the
 // collateral's native yield since each deposit (from its measured rate). APR = earned ÷ time-weighted net capital ÷ years held.
 function lpEarned(p) {
   const flows = (p.flows || []).filter(f => f.t > 0 && isFinite(f.amt)).sort((a, b) => a.t - b.t);
@@ -8042,6 +8086,7 @@ async function lpRefresh(force) {
     lpStatus('Reading deposit history…');
     await evRun;
     try { await lpHistory(positions, notes); } catch (e) { notes.push(`Couldn't read deposit histories (${e.message}); APR earned isn't shown.`); }
+    for (const p of positions) if (p.flows?.length) lpCurrentRun(p); // P&L and APR earned are for the deposit open now
     lpStatus('Reading Merkl rewards…');
     try { await lpMerklRewards(positions, notes); } catch (e) { notes.push(`Couldn't read Merkl rewards (${e.message}).`); }
     for (const p of positions) p.earned = lpEarned(p);
@@ -8097,12 +8142,12 @@ function lpRender() {
     ['Net APY', avgApy == null ? '—' : `<span class="${avgApy >= 0 ? 'pos' : 'neg'}">${lpPct(avgApy)}</span>`,
       apyW ? (() => { const yr = withApy.reduce((s, p) => s + p.netApy * p.net, 0), m = v => `${v < 0 ? '−' : ''}$${fmt(Math.abs(v))}`;
         return `<div class="yield ${yr >= 0 ? 'pos' : 'neg'}" style="justify-content:flex-start">${m(yr)}/yr <i>|</i> ${m(yr / 52)}/wk <i>|</i> ${m(yr / 365)}/day</div><div class="s">weighted by net balance</div>`; })() : 'weighted by net balance'],
-    (() => { // APR earned since each position's first deposit, weighted by time-weighted capital
+    (() => { // APR earned since each open deposit began, weighted by time-weighted capital
       const xs = ps.filter(p => p.earned?.apr != null && p.earned.avgCap > 0), wsum = xs.reduce((s, p) => s + p.earned.avgCap, 0);
       const a = wsum ? xs.reduce((s, p) => s + p.earned.apr * p.earned.avgCap, 0) / wsum : null, e = xs.reduce((s, p) => s + p.earned.earned, 0);
       const first = xs.length ? Math.min(...xs.map(p => p.earned.since)) : null, m = v => `${v < 0 ? '−' : ''}$${fmt(Math.abs(v))}`;
       return ['APR earned', a == null ? '—' : `<span class="${a >= 0 ? 'pos' : 'neg'}">${lpPct(a)}</span>`,
-        (xs.length ? `${m(e)} earned since first deposits (from ${fmtDate(first)}) · ${xs.length} of ${ps.length} position${ps.length === 1 ? '' : 's'} with history` : LOOP.busy ? 'reading history…' : 'no deposit history found yet')
+        (xs.length ? `${m(e)} earned on the deposits open now (since ${fmtDate(first)}) · ${xs.length} of ${ps.length} position${ps.length === 1 ? '' : 's'} with history` : LOOP.busy ? 'reading history…' : 'no deposit history found yet')
         + (() => { const pq = ps.filter(p => p.pnl?.pnl != null), t = pq.reduce((s, p) => s + p.pnl.pnl, 0); // P&L since deposit, incl. price moves (My Wallets only)
           return pq.length && !LOOKUP ? `<div class="s">P&amp;L <span class="${t >= 0 ? 'pos' : 'neg'}">${t >= 0 ? '+' : '−'}$${fmt(Math.abs(t))}</span> incl. price moves (${pq.length} position${pq.length === 1 ? '' : 's'})</div>` : ''; })()];
     })(),
@@ -8140,7 +8185,7 @@ function lpRender() {
       <td>${mk?.bor ? `<b>${lpPct(p.borAPR - mk.bor)}</b>` : lpPct(p.borAPR)}${borSub}</td>
       <td><b class="${p.netApy == null ? '' : p.netApy >= 0 ? 'pos' : 'neg'}">${lpPct(p.netApy)}</b></td>
       <td>${(() => { const e = p.earned;
-        if (!e || e.apr == null) return `<span class="muted" title="${e?.why || (e?.short ? 'Less than a day since the first deposit' : 'Not available')}">—</span>`;
+        if (!e || e.apr == null) return `<span class="muted" title="${e?.why || (e?.short ? 'Less than a day since this deposit was opened' : 'Not available')}">—</span>`;
         const m = v => `${v < 0 ? '−' : ''}$${fmt(Math.abs(v))}`;
         const tip = `${m(e.earned)} over ${fmt(e.days, e.days < 10 ? 1 : 0)} days on ${m(e.avgCap)} average capital: interest ${m(e.interest)}${e.native ? ` + native yield ≈${m(e.native)}` : ''}${e.merkl ? ` + Merkl ${m(e.merkl)} (${(e.merklParts || []).join(', ')})` : ''}, at today's prices`;
         return `<b class="${e.apr >= 0 ? 'pos' : 'neg'}" title="${tip}">${lpPct(e.apr)}</b><div class="muted small">since ${fmtDate(e.since)}${e.merkl ? ` · incl. ${m(e.merkl)} Merkl` : ''}</div>`; })()}</td>
