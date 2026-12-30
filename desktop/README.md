@@ -33,21 +33,21 @@ GET /api/mobile/health                           no token; { "ok": true, "update
 
 ```jsonc
 {
-  "updatedAt": "2026-11-01T23:05:54.084Z",
-  "totalTvlUsd": 282761.26,          // = the dashboard's Total value (positions + wallet coins + unclaimed rewards)
-  "combinedApr": 0.0254,             // fraction: 0.0254 = 2.54%; = the dashboard's Combined APR
-  "yearlyUsd": 7185.2,               // what combinedApr earns in a year
+  "updatedAt": "2026-01-01T12:00:00.000Z",
+  "totalTvlUsd": 100000.00,          // = the dashboard's Total value (positions + wallet coins + unclaimed rewards)
+  "combinedApr": 0.0500,             // fraction: 0.05 = 5%; = the dashboard's Combined APR
+  "yearlyUsd": 5000.0,               // what combinedApr earns in a year
   "inRangeCount": 2, "outOfRangeCount": 0,   // LP positions only
   "split": { "lpUsd": 0, "loopsUsd": 0, "pendleUsd": 0, "curveUsd": 0, "walletUsd": 0, "unclaimedUsd": 0 },
-  "wallets": [ { "address": "0x…", "label": "Saul3", "totalUsd": 0 } ],
+  "wallets": [ { "address": "0x…", "label": "Main", "totalUsd": 0 } ],
   "range": "24h",
-  "history": [ { "t": "ISO8601", "tvlUsd": 0, "apr": 0.025 } ],
+  "history": [ { "t": "ISO8601", "tvlUsd": 0, "apr": 0.05 } ],
   "positions": [ {
     "id": "…", "type": "lp | lend | loop | stake | vault | pendle | curve",
-    "protocol": "Aero Slipstream", "chain": "Arbitrum", "name": "USDG/USD₮0 0.001%", "wallet": "0x…",
-    "valueUsd": 0, "apr": 0.39,      // fraction; null when not known
-    "inRange": true, "rangeLower": 1.0009, "rangeUpper": 1.001, "currentPrice": 1.000979, "priceUnit": "USD₮0 per USDG",  // LP only, else null
-    "healthFactor": 2.27, "leverage": 1.6, "netApr": -0.028,   // loops (health factor also for lending), else null
+    "protocol": "Uniswap v3", "chain": "Ethereum", "name": "USDC/USDT 0.01%", "wallet": "0x…",
+    "valueUsd": 0, "apr": 0.10,      // fraction; null when not known
+    "inRange": true, "rangeLower": 0.999, "rangeUpper": 1.001, "currentPrice": 1.0, "priceUnit": "USDT per USDC",  // LP only, else null
+    "healthFactor": 1.5, "leverage": 2.0, "netApr": 0.05,   // loops (health factor also for lending), else null
     "collateralUsd": 0, "debtUsd": 0, "staked": false, "unclaimedUsd": 0
   } ]
 }
