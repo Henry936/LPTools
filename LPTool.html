@@ -153,6 +153,11 @@ details.wt-sec{position:relative}
 a.pos-link{color:inherit;text-decoration:none} a.pos-link:hover b{text-decoration:underline}
 .tip-ar{display:inline-block;width:12px;font-size:9px;margin-right:4px;text-align:center}
 .bk-fold{margin-top:10px}
+.nm-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-top:10px}
+.nm-card{border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-variant-numeric:tabular-nums;min-width:0}
+.nm-card .nm-v{font-size:20px;font-weight:650;margin-top:2px}
+.nm-past{margin-top:10px;border-top:1px solid var(--line);padding-top:6px;font-size:13px}
+.nm-row{display:flex;justify-content:space-between;gap:10px;padding:3px 0}
 .bk-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px}
 .bk-row button{font-size:12px}
 .bk-due{color:var(--warn)}
@@ -801,6 +806,7 @@ table.ra-calc{font-size:12.5px;max-width:980px} table.ra-calc td{padding:5px 10p
     <details class="panel plan-details wt-sec" id="sec-nw" style="margin-bottom:12px" open>
       <summary class="section-title"><h2>Total value over time</h2></summary>
       <div id="nwBody"></div>
+      <details class="notefold bk-fold" id="nmFold" hidden><summary>Monthly snapshots</summary><div id="nmBody"></div></details>
       <details class="notefold bk-fold" id="bkFold"><summary>Backup/Restore<span id="bkDue" class="bk-due"></span></summary>
         <div id="bkStatus" class="muted small" style="margin:6px 0"></div>
         <div class="bk-row"><button type="button" id="bkFolder">Choose backup folder…</button><button type="button" id="bkNow">Back up now</button><button type="button" id="bkRestore">Restore from a backup…</button><input type="file" id="bkFile" accept=".json,application/json" multiple hidden></div>
@@ -9973,8 +9979,56 @@ function nwSnapshot(v) { // v: { total, lp, pd, cv, lo, idle, unc, apr, yearly, 
     if (tk && row) { row.tk = tk; if (!row.tk0) row.tk0 = tk; }
   }
   store.set('wt.snapsW', JSON.stringify(NW.byW));
+  nmSave();
   bkCheck();
 }
+// ---------- monthly snapshots, one per wallet ----------
+// Each wallet's average value over the 1st of the month (time-weighted, from that day's readings), or over the first day with
+// a reading if the page wasn't open on the 1st. Saved for good once that day is over, apart from the daily history, which only
+// goes back 1,500 days. Months already in the daily history are filled in.
+// NM-MATH-START
+const nmPick = r => { const o = { d: r.d, v: r.avg }; for (const k of ['lp', 'pd', 'cv', 'lop', 'idle', 'unc']) if (r[k]) o[k] = Math.round(r[k] * 100) / 100; if (r.aprAvg ?? r.apr) o.apr = r.aprAvg ?? r.apr; return o; };
+// First day of each month in a wallet's daily rows (oldest first, each with .avg): { 'YYYY-MM': { d, v, split, apr } }
+function nmFirst(rows) { const out = {}; for (const r of rows) if (r.avg > 0) out[r.d.slice(0, 7)] ??= nmPick(r); return out; }
+// Adds snapshots whose day is over to the saved ones. A saved one only changes if an earlier day of its month turns up (from a
+// restored backup).
+function nmMerge(saved, found, today) {
+  let n = 0; for (const [k, x] of Object.entries(found || {})) if (/^\d{4}-\d{2}$/.test(k) && x?.v > 0 && String(x.d).startsWith(k) && x.d < today && (!saved[k] || saved[k].d > x.d)) { saved[k] = x; n++; }
+  return n;
+}
+// One wallet's snapshots, newest first, each with its change against the calendar month before (null when that one is missing).
+function nmRows(m) {
+  const before = k => { const [y, q] = k.split('-').map(Number); return q > 1 ? `${y}-${String(q - 1).padStart(2, '0')}` : `${y - 1}-12`; };
+  return Object.keys(m).sort().reverse().map(k => { const b = m[before(k)]?.v; return { k, ...m[k], chg: b > 0 ? { c: m[k].v - b, p: (m[k].v - b) / b * 100 } : null }; });
+}
+// NM-MATH-END
+const NM = { by: loadJSON('wt.months', {}) }; // wallet -> { label, m: { 'YYYY-MM': snapshot } }
+function nmSave() {
+  if (LOOKUP) return;
+  let n = 0; const today = nwDay();
+  for (const [a, e] of Object.entries(NW.byW)) {
+    if (!e?.snaps?.length) continue;
+    const x = NM.by[a] || { m: {} }, k = nmMerge(x.m, nmFirst(nwVals(e.snaps)), today);
+    if (k) { x.label = e.label; NM.by[a] = x; n += k; }
+  }
+  if (n) store.set('wt.months', JSON.stringify(NM.by));
+}
+function nmRender() {
+  const el = $('#nmBody'), fold = $('#nmFold'); if (!el || !fold) return;
+  const today = nwDay(), W = LOOKUP ? [] : TR.wallets.map(w => ({ w, rows: nmRows({ ...nmFirst(nwVals(NW.byW[w.address]?.snaps || [])), ...(NM.by[w.address]?.m || {}) }) }));
+  fold.hidden = !W.some(x => x.rows.length); if (fold.hidden) return;
+  const usd = v => `$${fmt(v, v < 1000 ? 2 : 0)}`, day = d => new Date(d + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const mon = k => new Date(k + '-15T12:00:00').toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  const chg = c => `${c.c >= 0 ? '+' : '−'}$${fmt(Math.abs(c.c), Math.abs(c.c) < 100 ? 2 : 0)} (${c.c >= 0 ? '+' : '−'}${fmt(Math.abs(c.p), 1)}%)`;
+  const tip = r => escHtml([`Average on ${day(r.d)}`, ...(r.chg ? [`${chg(r.chg)} on the month before`] : []), 'At the end of that day:', ...[['LPs', r.lp], ['Pendle', r.pd], ['Curve', r.cv], ['Loops & lending', r.lop], ['Wallet balances', r.idle], ['Unclaimed', r.unc]].filter(x => x[1]).map(([n, v]) => `${n}: ${v < 0 ? '−' : ''}$${fmt(Math.abs(v))}`), ...(r.apr != null ? [`Combined APR: ${lpPct(r.apr)}`] : [])].join('\n'));
+  const line = r => `<div class="nm-row" title="${tip(r)}"><span class="muted">${mon(r.k)}${r.d === r.k + '-01' ? '' : ` · from ${day(r.d)}`}</span><span>${usd(r.v)}</span></div>`;
+  const card = ({ w, rows: [r, ...past] }) => `<div class="nm-card"><div class="muted small">${escHtml(w.label || short(w.address))}${r ? ` · ${r.d === today ? 'today so far' : day(r.d)}` : ''}</div>${r ? `<div class="nm-v" title="${tip(r)}">${usd(r.v)}</div>${r.chg ? `<div class="small ${r.chg.c >= 0 ? 'pos' : 'neg'}">${chg(r.chg)}</div>` : ''}` : '<div class="muted small">No snapshot yet</div>'}${past.length ? `<div class="nm-past">${past.slice(0, 12).map(line).join('')}${past.length > 12 ? `<details class="notefold"><summary>Older</summary><div>${past.slice(12).map(line).join('')}</div></details>` : ''}</div>` : ''}</div>`;
+  const html = `<div class="nm-cards">${W.map(card).join('')}</div>
+    <p class="note">Each wallet's average value on the 1st of the month, or on the first day the app was open that month. Changes include deposits and withdrawals. Hover over a value for its change and split.</p>`;
+  if (html !== NM.html) { NM.html = html; el.innerHTML = html; } // redrawn only when something changed, so hovering isn't interrupted
+}
+if ($('#nmFold')) { $('#nmFold').open = store.get('nm.open', '1') === '1'; $('#nmFold').addEventListener('toggle', e => { if (e.target.id === 'nmFold') store.set('nm.open', e.target.open ? '1' : '0'); }); } // stays folded or open, as you left it
+nmSave();
 // ---------- daily backup of the history (total, and each labelled wallet) ----------
 // Written daily as one lptool-wallet-<label>-<addr>-YYYY-MM-DD.json per labelled wallet (newest 30 of each kept) into a folder you choose (File System Access API, Chrome and Edge); the folder
 // is remembered, but browsers ask again for permission after a restart, so a "Back up now" click may be needed then.
@@ -9983,7 +10037,7 @@ const BK = { last: Number(store.get('bk.last', '0')) || 0, dir: null, checked: 0
 const BK_EVERY = 86400e3, BK_KEEP = 30; // a backup a day; the newest 30 for each set of wallets are kept in the folder
 const bkDb = () => new Promise((res, rej) => { const r = indexedDB.open('lpscan-backup', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 async function bkKv(k, v) { const db = await bkDb(); return new Promise((res, rej) => { const t = db.transaction('kv', v === undefined ? 'readonly' : 'readwrite'), st = t.objectStore('kv'); const q = v === undefined ? st.get(k) : st.put(v, k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
-const bkPayload = () => ({ app: 'LPTool', kind: 'history', v: 1, exported: new Date().toISOString(), tracked: TR.wallets.map(w => ({ address: w.address, label: w.label || '' })), total: NW.snaps, wallets: NW.byW });
+const bkPayload = () => ({ app: 'LPTool', kind: 'history', v: 1, exported: new Date().toISOString(), tracked: TR.wallets.map(w => ({ address: w.address, label: w.label || '' })), total: NW.snaps, wallets: NW.byW, months: NM.by });
 // A name for this set of wallets, so two dashboards tracking different wallets never write over each other's backups:
 // the first labelled wallet's name plus a short code from all tracked addresses (e.g. "main-wallet-3f9a").
 const bkSlug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'wallet';
@@ -10029,7 +10083,7 @@ async function bkWrite(interactive) {
     for (const wl of TR.wallets.filter(x => (x.label || '').trim())) {
       const e = NW.byW[wl.address]; if (!e?.snaps?.length) continue;
       const pre = `lptool-wallet-${bkSlug(wl.label)}-${wl.address.slice(2, 6).toLowerCase()}-`; prefixes.push(pre);
-      await put(`${pre}${nwDay()}.json`, JSON.stringify({ app: 'LPTool', kind: 'wallet', v: 1, exported: new Date().toISOString(), address: wl.address, label: wl.label, snaps: e.snaps }));
+      await put(`${pre}${nwDay()}.json`, JSON.stringify({ app: 'LPTool', kind: 'wallet', v: 1, exported: new Date().toISOString(), address: wl.address, label: wl.label, snaps: e.snaps, months: NM.by[wl.address]?.m || {} }));
     }
     // tidy up: keep the newest BK_KEEP daily files of each kind
     try {
@@ -10086,17 +10140,19 @@ document.addEventListener('change', async e => {
   const merge = (mine, theirs) => { const have = new Set(mine.map(r => r.d)); return [...mine, ...(theirs || []).filter(r => r?.d && !have.has(r.d))].sort((a, b) => a.d.localeCompare(b.d)).slice(-1500); };
   const key = a => TR.wallets.find(w => w.address.toLowerCase() === String(a).toLowerCase())?.address || String(a).toLowerCase();
   const into = (a, label, snaps) => { const k = key(a), e2 = NW.byW[k] = NW.byW[k] || { label, snaps: [] }, b0 = e2.snaps.length; e2.snaps = merge(e2.snaps, snaps); return e2.snaps.length - b0; };
+  const intoM = (a, label, m) => { const k = key(a), x = NM.by[k] || { label, m: {} }; if (nmMerge(x.m, m, nwDay())) NM.by[k] = x; }; // saved months
   let added = 0, names = [], bad = 0;
   for (const f of e.target.files) {
     try {
       const j = JSON.parse(await f.text());
-      if (j?.app === 'LPTool' && j.kind === 'wallet' && j.address && Array.isArray(j.snaps)) { added += into(j.address, j.label, j.snaps); names.push(j.label || short(j.address)); continue; } // one wallet's file
+      if (j?.app === 'LPTool' && j.kind === 'wallet' && j.address && Array.isArray(j.snaps)) { added += into(j.address, j.label, j.snaps); intoM(j.address, j.label, j.months); names.push(j.label || short(j.address)); continue; } // one wallet's file
       if (j?.app !== 'LPTool' || !Array.isArray(j.total)) throw new Error('not an LPTool backup');
       NW.snaps = merge(NW.snaps, j.total); // older all-in-one backups
       for (const [a, w] of Object.entries(j.wallets || {})) { added += into(a, w.label, w.snaps); names.push(w.label || short(a)); }
+      for (const [a, x] of Object.entries(j.months || {})) intoM(a, x.label, x.m);
     } catch (err) { bad++; }
   }
-  store.set('wt.snaps', JSON.stringify(NW.snaps)); store.set('wt.snapsW', JSON.stringify(NW.byW));
+  store.set('wt.snaps', JSON.stringify(NW.snaps)); store.set('wt.snapsW', JSON.stringify(NW.byW)); store.set('wt.months', JSON.stringify(NM.by)); nmSave();
   bkStatus(`Restored ${names.length ? [...new Set(names)].join(', ') : 'nothing'}: ${added} day${added === 1 ? '' : 's'} added${bad ? ` · ${bad} file${bad === 1 ? '' : 's'} weren't LPTool backups` : ''}`, bad > 0 && !names.length);
   if (typeof nwRender === 'function') nwRender();
   e.target.value = '';
@@ -10430,6 +10486,7 @@ function nwAllSnaps() {
   return out.length ? out.sort((a, b) => a.d.localeCompare(b.d)) : nwVals(NW.snaps); // NW.snaps only for setups from before per-wallet history
 }
 function nwRender() {
+  nmRender();
   const el = $('#nwBody'); if (!el) return;
   const own = WT_FILTER.wallet && NW.byW[WT_FILTER.wallet]?.snaps?.length ? NW.byW[WT_FILTER.wallet] : null;
   const all = own ? nwVals(own.snaps) : nwAllSnaps();
